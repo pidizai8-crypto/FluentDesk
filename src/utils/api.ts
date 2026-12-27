@@ -1,0 +1,213 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  DesktopItem,
+  HitRect,
+  OsFileDragPayload,
+  PersistedState,
+  RecycleBinInfo,
+  SystemStats,
+  WallpaperMediaInfo,
+  WeatherData,
+} from "../types";
+
+export const isTauri = (): boolean =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+const MOCK_ITEMS: DesktopItem[] = [
+  { id: "mock-1", name: "Visual Studio Code", fileName: "Visual Studio Code.lnk", path: "C:\\Users\\Public\\Desktop\\VSCode.lnk", ext: "lnk", isDir: false, size: 1204, modified: 1735000000, category: "apps", iconDataUrl: null, isPublic: true },
+  { id: "mock-2", name: "Microsoft Edge", fileName: "Microsoft Edge.lnk", path: "C:\\Users\\Public\\Desktop\\Edge.lnk", ext: "lnk", isDir: false, size: 1100, modified: 1735000000, category: "apps", iconDataUrl: null, isPublic: true },
+  { id: "mock-3", name: "Windows Terminal", fileName: "Windows Terminal.lnk", path: "C:\\Users\\Public\\Desktop\\Terminal.lnk", ext: "lnk", isDir: false, size: 980, modified: 1735000000, category: "apps", iconDataUrl: null, isPublic: false },
+  { id: "mock-4", name: "FluentDesk_设计规范.pdf", fileName: "FluentDesk_设计规范.pdf", path: "C:\\Users\\User\\Desktop\\FluentDesk_设计规范.pdf", ext: "pdf", isDir: false, size: 4210000, modified: 1735100000, category: "docs", iconDataUrl: null, isPublic: false },
+  { id: "mock-5", name: "Q4项目进度表.xlsx", fileName: "Q4项目进度表.xlsx", path: "C:\\Users\\User\\Desktop\\Q4项目进度表.xlsx", ext: "xlsx", isDir: false, size: 512000, modified: 1735090000, category: "docs", iconDataUrl: null, isPublic: false },
+  { id: "mock-6", name: "工作项目资料", fileName: "工作项目资料", path: "C:\\Users\\User\\Desktop\\工作项目资料", ext: "folder", isDir: true, size: 0, modified: 1735080000, category: "folders", iconDataUrl: null, isPublic: false },
+  { id: "mock-7", name: "桌面壁纸原图.png", fileName: "桌面壁纸原图.png", path: "C:\\Users\\User\\Desktop\\桌面壁纸原图.png", ext: "png", isDir: false, size: 3200000, modified: 1735070000, category: "media", iconDataUrl: null, isPublic: false },
+  { id: "mock-8", name: "安装包备份.zip", fileName: "安装包备份.zip", path: "C:\\Users\\User\\Desktop\\安装包备份.zip", ext: "zip", isDir: false, size: 18500000, modified: 1735060000, category: "archives", iconDataUrl: null, isPublic: false },
+];
+
+export async function getDesktopItems(): Promise<DesktopItem[]> {
+  if (!isTauri()) return MOCK_ITEMS;
+  return invoke<DesktopItem[]>("get_desktop_items");
+}
+
+export async function openItem(path: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("open_item", { path });
+}
+
+export async function revealItem(path: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("reveal_item", { path });
+}
+
+export async function deleteItemToTrash(path: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("delete_item_to_trash", { path });
+}
+
+export async function shredPathsToTrash(paths: string[]): Promise<RecycleBinInfo> {
+  if (!isTauri()) return { itemCount: paths.length, sizeBytes: paths.length * 145000 };
+  return invoke<RecycleBinInfo>("shred_paths_to_trash", { paths });
+}
+
+export async function getRecycleBinInfo(): Promise<RecycleBinInfo> {
+  if (!isTauri()) return { itemCount: 3, sizeBytes: 4820000 };
+  return invoke<RecycleBinInfo>("get_recycle_bin_info");
+}
+
+export async function emptyRecycleBin(): Promise<RecycleBinInfo> {
+  if (!isTauri()) return { itemCount: 0, sizeBytes: 0 };
+  return invoke<RecycleBinInfo>("empty_recycle_bin");
+}
+
+export async function openRecycleBin(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("open_recycle_bin");
+}
+
+export async function updateInteractiveRegions(
+  rects: HitRect[],
+  forceInteractive: boolean
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("update_interactive_regions", { rects, forceInteractive });
+}
+
+export async function createDesktopEntry(isDir: boolean, baseName: string): Promise<string> {
+  if (!isTauri()) return baseName;
+  return invoke<string>("create_desktop_entry", { isDir, baseName });
+}
+
+export async function getLiveWeather(customCity?: string): Promise<WeatherData> {
+  if (!isTauri()) {
+    return {
+      city: customCity || "杭州",
+      region: "浙江",
+      country: "中国",
+      lat: 30.29,
+      lon: 120.16,
+      temperature: 6.4,
+      apparentTemperature: 3.1,
+      humidity: 58,
+      windSpeed: 12.6,
+      precipitation: 0,
+      weatherCode: 1,
+      isDay: true,
+      scene: "partly_cloudy",
+      label: "晴间少云",
+      tempMax: 9,
+      tempMin: 1,
+      daily: [
+        { date: "今天", tempMax: 9, tempMin: 1, weatherCode: 1, scene: "partly_cloudy", label: "晴间少云" },
+        { date: "明天", tempMax: 11, tempMin: 2, weatherCode: 0, scene: "clear", label: "晴朗" },
+        { date: "后天", tempMax: 8, tempMin: 3, weatherCode: 61, scene: "rain", label: "小雨" },
+      ],
+      updatedAt: Math.floor(Date.now() / 1000),
+      source: "mock",
+    };
+  }
+  return invoke<WeatherData>("get_live_weather", {
+    customCity: customCity && customCity.trim() ? customCity.trim() : null,
+  });
+}
+
+export async function renameItem(oldPath: string, newName: string): Promise<string> {
+  if (!isTauri()) return oldPath;
+  return invoke<string>("rename_item", { oldPath, newName });
+}
+
+export async function setNativeIconsVisible(visible: boolean): Promise<boolean> {
+  if (!isTauri()) return visible;
+  return invoke<boolean>("set_native_icons_visible", { visible });
+}
+
+export async function getNativeIconsVisible(): Promise<boolean> {
+  if (!isTauri()) return true;
+  return invoke<boolean>("get_native_icons_visible");
+}
+
+export async function setDesktopLayer(pinnedTop: boolean): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("set_desktop_layer", { pinnedTop });
+}
+
+export async function resetWorkarea(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("reset_workarea");
+}
+
+export async function loadLayoutState(): Promise<PersistedState | null> {
+  try {
+    if (!isTauri()) {
+      const raw = localStorage.getItem("fluentdesk_state_v1");
+      return raw ? (JSON.parse(raw) as PersistedState) : null;
+    }
+    const raw = await invoke<string | null>("load_layout_state");
+    return raw ? (JSON.parse(raw) as PersistedState) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLayoutState(state: PersistedState): Promise<void> {
+  const json = JSON.stringify(state, null, 2);
+  if (!isTauri()) {
+    localStorage.setItem("fluentdesk_state_v1", json);
+    return;
+  }
+  await invoke("save_layout_state", { json });
+}
+
+export async function loadWallpaperMedia(): Promise<WallpaperMediaInfo | null> {
+  try {
+    if (!isTauri()) return null;
+    return await invoke<WallpaperMediaInfo | null>("load_wallpaper_media");
+  } catch {
+    return null;
+  }
+}
+
+export async function pickWallpaperMedia(): Promise<WallpaperMediaInfo | null> {
+  if (!isTauri()) return null;
+  return invoke<WallpaperMediaInfo | null>("pick_wallpaper_media");
+}
+
+export async function clearCustomWallpaper(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("clear_custom_wallpaper");
+}
+
+export async function quitAndRestore(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("quit_and_restore");
+}
+
+export async function onDesktopChanged(cb: () => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen("desktop-changed", () => cb());
+}
+
+export async function onSystemStats(cb: (stats: SystemStats) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<SystemStats>("system-stats", (ev) => cb(ev.payload));
+}
+
+export async function onTrayAction(cb: (action: string) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<string>("tray-action", (ev) => cb(ev.payload));
+}
+
+export async function onNativeIconsChanged(cb: (visible: boolean) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<boolean>("native-icons-changed", (ev) => cb(ev.payload));
+}
+
+export async function onOsFileDrag(cb: (payload: OsFileDragPayload) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<OsFileDragPayload>("os-file-drag", (ev) => cb(ev.payload));
+}
+
+export async function onWorkareaChanged(cb: () => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen("workarea-changed", () => cb());
+}

@@ -1,0 +1,85 @@
+use crate::desktop::{
+    get_native_desktop_icons_visible, set_native_desktop_icons_visible, set_window_z_layer,
+};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{App, Emitter, Manager};
+
+pub fn setup_tray(app: &App) -> tauri::Result<()> {
+    let settings_item = MenuItem::with_id(app, "settings", "打开 FluentDesk 控制中心", true, None::<&str>)?;
+    let organize_item = MenuItem::with_id(app, "organize", "一键智能整理桌面", true, None::<&str>)?;
+    let toggle_fences = MenuItem::with_id(app, "toggle_fences", "隐藏 / 显示分区盒子", true, None::<&str>)?;
+    let toggle_native = MenuItem::with_id(app, "toggle_native", "切换系统原生桌面图标", true, None::<&str>)?;
+    let sink_item = MenuItem::with_id(app, "sink", "重置贴回桌面底层", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出并恢复原生图标", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &settings_item,
+            &organize_item,
+            &toggle_fences,
+            &toggle_native,
+            &sink_item,
+            &sep,
+            &quit_item,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("FluentDesk · 灵境桌面（始终贴于桌面底层）")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "sink" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = set_window_z_layer(&win, false);
+                }
+            }
+            "organize" => {
+                let _ = app.emit("tray-action", "organize");
+            }
+            "toggle_fences" => {
+                let _ = app.emit("tray-action", "toggle-fences");
+            }
+            "toggle_native" => {
+                let current = get_native_desktop_icons_visible();
+                let next = !current;
+                if let Ok(actual) = set_native_desktop_icons_visible(next) {
+                    let _ = app.emit("native-icons-changed", actual);
+                }
+            }
+            "settings" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = set_window_z_layer(&win, true);
+                }
+                let _ = app.emit("tray-action", "open-settings");
+            }
+            "quit" => {
+                let _ = set_native_desktop_icons_visible(true);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = set_window_z_layer(&win, true);
+                }
+                let _ = app.emit("tray-action", "open-settings");
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
