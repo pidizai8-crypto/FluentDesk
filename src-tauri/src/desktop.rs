@@ -1249,3 +1249,330 @@ pub fn set_window_z_layer(
         Ok(())
     }
 }
+
+/// Initiates a genuine Windows Shell OLE drag-and-drop session (SHCreateDataObject + SHDoDragDrop)
+/// so files dragged out of FluentDesk are natively accepted by WeChat, QQ, DingTalk, Feishu,
+/// Chrome/Edge, Explorer, Office/WPS, VS Code, and FluentDesk's own fences/folders/shredder.
+/// MUST be called on the STA main UI thread (e.g. via `app.run_on_main_thread`).
+pub fn start_native_file_drag(hwnd_raw: isize, paths: &[String]) -> Result<String, String> {
+    if paths.is_empty() {
+        return Ok("none".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+        use windows::Win32::System::Ole::{
+            IDropSource, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+        };
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::{ILFindLastID, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName};
+
+        // Guard: if the user already released the left mouse button before IPC arrived, abort cleanly
+        let lbutton_down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+        if !lbutton_down {
+            return Ok("cancelled".to_string());
+        }
+
+        let valid_paths: Vec<PathBuf> = paths
+            .iter()
+            .map(PathBuf::from)
+            .filter(|p| p.exists())
+            .collect();
+        if valid_paths.is_empty() {
+            return Err("拖拽的文件不存在".to_string());
+        }
+
+        let parent_dir = valid_paths[0]
+            .parent()
+            .ok_or_else(|| "无法解析文件所在目录".to_string())?;
+        let parent_wide = to_wide_null(&parent_dir.to_string_lossy());
+
+        unsafe {
+            let mut parent_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            SHParseDisplayName(PCWSTR(parent_wide.as_ptr()), None, &mut parent_pidl, 0, None)
+                .map_err(|e| format!("解析父目录 PIDL 失败: {}", e))?;
+
+            let mut full_pidls: Vec<*mut ITEMIDLIST> = Vec::with_capacity(valid_paths.len());
+            let mut child_ptrs: Vec<*const ITEMIDLIST> = Vec::with_capacity(valid_paths.len());
+
+            for p in &valid_paths {
+                let p_wide = to_wide_null(&p.to_string_lossy());
+                let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+                if SHParseDisplayName(PCWSTR(p_wide.as_ptr()), None, &mut pidl, 0, None).is_ok()
+                    && !pidl.is_null()
+                {
+                    let last = ILFindLastID(pidl);
+                    if !last.is_null() {
+                        full_pidls.push(pidl);
+                        child_ptrs.push(last as *const ITEMIDLIST);
+                    } else {
+                        CoTaskMemFree(Some(pidl as *const _));
+                    }
+                }
+            }
+
+            let data_obj_res: Result<IDataObject, String> = if child_ptrs.is_empty() {
+                Err("无法构建文件拖拽对象".to_string())
+            } else {
+                SHCreateDataObject(Some(parent_pidl as *const ITEMIDLIST), Some(&child_ptrs), None)
+                    .map_err(|e| format!("SHCreateDataObject 失败: {}", e))
+            };
+
+            for pidl in full_pidls {
+                CoTaskMemFree(Some(pidl as *const _));
+            }
+            CoTaskMemFree(Some(parent_pidl as *const _));
+
+            let data_obj = data_obj_res?;
+            let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+            let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+
+            // Passing None for IDropSource instructs Windows Shell to supply its default IDropSource
+            // with native Windows 11 translucent icon drag preview & cursor badges.
+            let performed = SHDoDragDrop(hwnd, &data_obj, None::<&IDropSource>, allowed)
+                .unwrap_or(DROPEFFECT(0));
+
+            let label = if (performed.0 & DROPEFFECT_MOVE.0) != 0 {
+                "move"
+            } else if (performed.0 & DROPEFFECT_COPY.0) != 0 {
+                "copy"
+            } else if (performed.0 & DROPEFFECT_LINK.0) != 0 {
+                "link"
+            } else {
+                "none"
+            };
+            Ok(label.to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, paths);
+        Ok("none".to_string())
+    }
+}
+
+/// Copies one or more file paths onto the native Windows Clipboard as CF_HDROP,
+/// enabling direct Ctrl+V pasting into WeChat, QQ, Explorer, DingTalk, etc.
+pub fn copy_paths_to_clipboard(paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::{GlobalFree, BOOL, HANDLE, HWND, POINT};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+        };
+        use windows::Win32::UI::Shell::DROPFILES;
+
+        const CF_HDROP_FMT: u32 = 15;
+
+        let mut wide: Vec<u16> = Vec::new();
+        for p in paths {
+            if Path::new(p).exists() {
+                wide.extend(std::ffi::OsStr::new(p).encode_wide());
+                wide.push(0);
+            }
+        }
+        if wide.is_empty() {
+            return Err("文件不存在，无法复制".to_string());
+        }
+        wide.push(0); // double null terminator
+
+        let header_size = std::mem::size_of::<DROPFILES>();
+        let data_bytes = wide.len() * std::mem::size_of::<u16>();
+        let total_size = header_size + data_bytes;
+
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_size)
+                .map_err(|e| format!("分配剪贴板内存失败: {}", e))?;
+            let ptr = GlobalLock(hmem) as *mut u8;
+            if ptr.is_null() {
+                let _ = GlobalFree(hmem);
+                return Err("锁定剪贴板内存失败".to_string());
+            }
+
+            let df = DROPFILES {
+                pFiles: header_size as u32,
+                pt: POINT { x: 0, y: 0 },
+                fNC: BOOL(0),
+                fWide: BOOL(1),
+            };
+            std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, ptr, header_size);
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr() as *const u8,
+                ptr.add(header_size),
+                data_bytes,
+            );
+            let _ = GlobalUnlock(hmem);
+
+            if OpenClipboard(HWND::default()).is_err() {
+                let _ = GlobalFree(hmem);
+                return Err("打开系统剪贴板失败".to_string());
+            }
+            let _ = EmptyClipboard();
+            let set_res = SetClipboardData(CF_HDROP_FMT, HANDLE(hmem.0));
+            let _ = CloseClipboard();
+
+            if set_res.is_err() {
+                let _ = GlobalFree(hmem);
+                return Err("写入剪贴板失败".to_string());
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+        Err("Only supported on Windows".to_string())
+    }
+}
+
+/// Moves or copies one or more files/folders into `dest_dir` via Windows Shell (`SHFileOperationW`),
+/// supporting undo and automatic collision renaming so existing files are never silently overwritten.
+pub fn move_or_copy_paths_to_dir(
+    paths: &[String],
+    dest_dir: &str,
+    move_files: bool,
+) -> Result<Vec<String>, String> {
+    let dest = PathBuf::from(dest_dir);
+    if !dest.exists() || !dest.is_dir() {
+        return Err("目标文件夹不存在".to_string());
+    }
+
+    let dest_norm = dest
+        .canonicalize()
+        .unwrap_or_else(|_| dest.clone())
+        .to_string_lossy()
+        .to_lowercase();
+
+    let mut existing_in_dest: Vec<String> = Vec::new();
+    let mut to_transfer: Vec<PathBuf> = Vec::new();
+
+    for raw in paths {
+        let src = PathBuf::from(raw);
+        if !src.exists() {
+            continue;
+        }
+        let src_norm = src
+            .canonicalize()
+            .unwrap_or_else(|_| src.clone())
+            .to_string_lossy()
+            .to_lowercase();
+
+        // Prevent moving/copying a folder into itself or one of its own descendants
+        if src_norm == dest_norm || dest_norm.starts_with(&format!("{}\\", src_norm)) {
+            continue;
+        }
+
+        // If the item is already directly inside `dest_dir`, skip disk op and return it
+        if let Some(parent) = src.parent() {
+            let parent_norm = parent
+                .canonicalize()
+                .unwrap_or_else(|_| parent.to_path_buf())
+                .to_string_lossy()
+                .to_lowercase();
+            if parent_norm == dest_norm {
+                existing_in_dest.push(src.to_string_lossy().to_string());
+                continue;
+            }
+        }
+
+        to_transfer.push(src);
+    }
+
+    if to_transfer.is_empty() {
+        return Ok(existing_in_dest);
+    }
+
+    // Snapshot existing filenames in dest_dir before transfer so we can report the exact resulting paths
+    let before_entries: std::collections::HashSet<String> = fs::read_dir(&dest)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path().to_string_lossy().to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR,
+            FOF_RENAMEONCOLLISION, FOF_SILENT, FO_COPY, FO_MOVE, SHFILEOPSTRUCTW,
+        };
+
+        let mut from_wide: Vec<u16> = Vec::new();
+        for p in &to_transfer {
+            from_wide.extend(p.as_os_str().encode_wide());
+            from_wide.push(0);
+        }
+        from_wide.push(0);
+
+        let mut to_wide: Vec<u16> = dest.as_os_str().encode_wide().collect();
+        to_wide.push(0);
+        to_wide.push(0);
+
+        let mut op = SHFILEOPSTRUCTW {
+            wFunc: if move_files { FO_MOVE } else { FO_COPY },
+            pFrom: PCWSTR(from_wide.as_ptr()),
+            pTo: PCWSTR(to_wide.as_ptr()),
+            fFlags: (FOF_ALLOWUNDO
+                | FOF_RENAMEONCOLLISION
+                | FOF_NOCONFIRMATION
+                | FOF_NOCONFIRMMKDIR
+                | FOF_SILENT)
+                .0 as u16,
+            ..Default::default()
+        };
+
+        unsafe {
+            let res = SHFileOperationW(&mut op);
+            if res != 0 {
+                return Err(format!(
+                    "{}文件失败 (code {})",
+                    if move_files { "移动" } else { "复制" },
+                    res
+                ));
+            }
+        }
+    }
+
+    let mut result_paths = existing_in_dest;
+    if let Ok(rd) = fs::read_dir(&dest) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let low = p.to_string_lossy().to_lowercase();
+            if !before_entries.contains(&low) {
+                result_paths.push(p.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    // Fallback: if nothing appeared in diff, derive expected destination names
+    if result_paths.is_empty() {
+        for p in &to_transfer {
+            if let Some(name) = p.file_name() {
+                result_paths.push(dest.join(name).to_string_lossy().to_string());
+            }
+        }
+    }
+
+    Ok(result_paths)
+}
+
+/// Imports external files (e.g. dragged from WeChat, QQ, Explorer, or Downloads into a Fence)
+/// safely into the user's Desktop directory via copy-with-collision-rename.
+pub fn import_paths_to_desktop(paths: &[String]) -> Result<Vec<String>, String> {
+    let desktop = dirs::desktop_dir().ok_or("无法定位用户桌面目录")?;
+    move_or_copy_paths_to_dir(paths, &desktop.to_string_lossy(), false)
+}

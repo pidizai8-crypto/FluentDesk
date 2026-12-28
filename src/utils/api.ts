@@ -78,6 +78,30 @@ export async function createDesktopEntry(isDir: boolean, baseName: string): Prom
   return invoke<string>("create_desktop_entry", { isDir, baseName });
 }
 
+export async function startNativeFileDrag(paths: string[]): Promise<string> {
+  if (!isTauri()) return "none";
+  return invoke<string>("start_native_file_drag", { paths });
+}
+
+export async function copyPathsToClipboard(paths: string[]): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("copy_paths_to_clipboard", { paths });
+}
+
+export async function moveOrCopyPathsToDir(
+  paths: string[],
+  destDir: string,
+  moveFiles: boolean
+): Promise<string[]> {
+  if (!isTauri()) return [];
+  return invoke<string[]>("move_or_copy_paths_to_dir", { paths, destDir, moveFiles });
+}
+
+export async function importPathsToDesktop(paths: string[]): Promise<string[]> {
+  if (!isTauri()) return [];
+  return invoke<string[]>("import_paths_to_desktop", { paths });
+}
+
 export async function getLiveWeather(customCity?: string): Promise<WeatherData> {
   if (!isTauri()) {
     return {

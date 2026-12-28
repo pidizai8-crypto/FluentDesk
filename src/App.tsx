@@ -27,14 +27,18 @@ import type {
 } from "./types";
 import {
   clearCustomWallpaper,
+  copyPathsToClipboard,
   createDesktopEntry,
   emptyRecycleBin,
   getDesktopItems,
   getLiveWeather,
   getNativeIconsVisible,
   getRecycleBinInfo,
+  importPathsToDesktop,
+  isTauri,
   loadLayoutState,
   loadWallpaperMedia,
+  moveOrCopyPathsToDir,
   onDesktopChanged,
   onNativeIconsChanged,
   onOsFileDrag,
@@ -51,6 +55,7 @@ import {
   setDesktopLayer,
   setNativeIconsVisible,
   shredPathsToTrash,
+  startNativeFileDrag,
   updateInteractiveRegions,
 } from "./utils/api";
 import {
@@ -125,7 +130,13 @@ export default function App() {
   const [nativeIconsVisible, setNativeVisible] = useState(true);
   const [recycleInfo, setRecycleInfo] = useState<RecycleBinInfo>({ itemCount: 0, sizeBytes: 0 });
   const [osDrag, setOsDrag] = useState<OsFileDragPayload | null>(null);
+  const [osDropTarget, setOsDropTarget] = useState<{
+    type: "none" | "fence" | "folder" | "shredder";
+    fenceId: string | null;
+    folderPath: string | null;
+  }>({ type: "none", fenceId: null, folderPath: null });
   const [widgetDragLock, setWidgetDragLock] = useState(false);
+  const [nativeDraggingId, setNativeDraggingId] = useState<string | null>(null);
   const [activeIconDrag, setActiveIconDrag] = useState<ActiveIconDrag | null>(null);
   const [shredTrigger, setShredTrigger] = useState<ShredVisualTrigger | null>(null);
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -156,6 +167,10 @@ export default function App() {
   const repelTimer = useRef<number | null>(null);
   const fencesRef = useRef<FenceConfig[]>(state.fences);
   fencesRef.current = state.fences;
+  const itemsRef = useRef<DesktopItem[]>(items);
+  itemsRef.current = items;
+  const activeOsPathsRef = useRef<string[]>([]);
+  const lastOsFenceDropRef = useRef<string>("");
   const activeKeyRef = useRef<string>(getViewportKey(viewport.width, viewport.height));
 
   const compact = isCompactViewport(viewport.width, viewport.height);
@@ -615,6 +630,8 @@ export default function App() {
     () => assignItemsToFences(items, state.fences, state.itemOverrides),
     [items, state.fences, state.itemOverrides]
   );
+  const itemsByFenceRef = useRef(itemsByFence);
+  itemsByFenceRef.current = itemsByFence;
 
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -952,6 +969,206 @@ export default function App() {
     [refreshItems, showToast]
   );
 
+  const handleCopyItem = useCallback(
+    async (item: DesktopItem) => {
+      try {
+        await copyPathsToClipboard([item.path]);
+        showToast(`已复制「${item.name}」，可直接 Ctrl+V 粘贴到微信 / QQ / 文件夹`);
+      } catch (err) {
+        showToast(`复制失败: ${String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  // Keyboard Ctrl+C shortcut for selected desktop item (paste directly into WeChat / QQ / Explorer)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "c") return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (!selectedItemId) return;
+      const sel = itemsRef.current.find((it) => it.id === selectedItemId);
+      if (!sel) return;
+      e.preventDefault();
+      handleCopyItem(sel);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedItemId, handleCopyItem]);
+
+  // Unified native OS drag-and-drop receiver for Fences & Folders
+  // (handles BOTH internal native OLE drags between fences/folders AND external files dragged from WeChat/QQ/Explorer!)
+  useEffect(() => {
+    if (!osDrag || osDrag.kind === "leave") {
+      setOsDropTarget({ type: "none", fenceId: null, folderPath: null });
+      activeOsPathsRef.current = [];
+      return;
+    }
+
+    if (osDrag.paths.length > 0) {
+      activeOsPathsRef.current = osDrag.paths;
+    }
+
+    const dpr = window.devicePixelRatio || 1;
+    const cssX = osDrag.x / dpr;
+    const cssY = osDrag.y / dpr;
+
+    const hitTestOsTarget = () => {
+      // 1. Shredder has top priority (handled inside ShredderWidget)
+      const shredEl = document.querySelector<HTMLElement>('[data-shredder-dropzone="true"]');
+      if (shredEl) {
+        const sr = shredEl.getBoundingClientRect();
+        if (cssX >= sr.left - 10 && cssX <= sr.right + 10 && cssY >= sr.top - 10 && cssY <= sr.bottom + 10) {
+          return { type: "shredder" as const, fenceId: null, folderPath: null };
+        }
+      }
+
+      // 2. Folder icon inside any Fence (drop file directly into that folder!)
+      const activeLowers = new Set(activeOsPathsRef.current.map((p) => p.toLowerCase()));
+      const folderEls = document.querySelectorAll<HTMLElement>("[data-folder-path]");
+      for (const el of Array.from(folderEls)) {
+        const r = el.getBoundingClientRect();
+        if (cssX >= r.left && cssX <= r.right && cssY >= r.top && cssY <= r.bottom) {
+          const fp = el.getAttribute("data-folder-path");
+          if (fp && !activeLowers.has(fp.toLowerCase())) {
+            const fenceEl = el.closest<HTMLElement>("[data-fence-id]");
+            return {
+              type: "folder" as const,
+              fenceId: fenceEl?.getAttribute("data-fence-id") ?? null,
+              folderPath: fp,
+            };
+          }
+        }
+      }
+
+      // 3. Fence container (reorganize internal desktop item OR import external file from WeChat/Explorer into this Fence!)
+      const fenceEls = document.querySelectorAll<HTMLElement>("[data-fence-id]");
+      for (const el of Array.from(fenceEls)) {
+        const r = el.getBoundingClientRect();
+        if (cssX >= r.left && cssX <= r.right && cssY >= r.top && cssY <= r.bottom) {
+          const fid = el.getAttribute("data-fence-id");
+          if (fid) {
+            return { type: "fence" as const, fenceId: fid, folderPath: null };
+          }
+        }
+      }
+
+      return { type: "none" as const, fenceId: null, folderPath: null };
+    };
+
+    const hit = hitTestOsTarget();
+
+    if (osDrag.kind === "enter" || osDrag.kind === "over") {
+      setOsDropTarget(hit);
+      return;
+    }
+
+    if (osDrag.kind === "drop") {
+      setOsDropTarget({ type: "none", fenceId: null, folderPath: null });
+      const paths = osDrag.paths.length > 0 ? osDrag.paths : activeOsPathsRef.current;
+      activeOsPathsRef.current = [];
+      if (paths.length === 0 || hit.type === "none" || hit.type === "shredder") return;
+
+      const dropKey = `${paths.join("|")}@${Math.round(osDrag.x)},${Math.round(osDrag.y)}`;
+      if (lastOsFenceDropRef.current === dropKey) return;
+      lastOsFenceDropRef.current = dropKey;
+      window.setTimeout(() => {
+        if (lastOsFenceDropRef.current === dropKey) lastOsFenceDropRef.current = "";
+      }, 600);
+
+      const desktopMap = new Map<string, DesktopItem>();
+      for (const it of itemsRef.current) {
+        desktopMap.set(it.path.toLowerCase(), it);
+      }
+
+      if (hit.type === "folder" && hit.folderPath) {
+        const folderPath = hit.folderPath;
+        const folderName = folderPath.split(/[\\/]/).pop() || "文件夹";
+        const allFromDesktop = paths.every((p) => desktopMap.has(p.toLowerCase()));
+        const firstBase = paths[0].split(/[\\/]/).pop() || "文件";
+        const label = paths.length > 1 ? `${firstBase} 等 ${paths.length} 项` : firstBase;
+
+        (async () => {
+          try {
+            await moveOrCopyPathsToDir(paths, folderPath, allFromDesktop);
+            await refreshItems();
+            showToast(
+              allFromDesktop
+                ? `已将「${label}」移入文件夹「${folderName}」`
+                : `已将「${label}」放入文件夹「${folderName}」`
+            );
+          } catch (err) {
+            showToast(String(err));
+          }
+        })();
+        return;
+      }
+
+      if (hit.type === "fence" && hit.fenceId) {
+        const fenceId = hit.fenceId;
+        const targetFence = fencesRef.current.find((f) => f.id === fenceId);
+        const existingIds: string[] = [];
+        const externalPaths: string[] = [];
+
+        for (const p of paths) {
+          const found = desktopMap.get(p.toLowerCase());
+          if (found) existingIds.push(found.id);
+          else externalPaths.push(p);
+        }
+
+        if (existingIds.length > 0) {
+          const alreadyInTarget = new Set(
+            (itemsByFenceRef.current[fenceId] ?? []).map((x) => x.id)
+          );
+          const movedAny = existingIds.some((id) => !alreadyInTarget.has(id));
+          if (movedAny) {
+            setState((prev) => {
+              const nextOverrides = { ...prev.itemOverrides };
+              for (const id of existingIds) {
+                nextOverrides[id] = fenceId;
+              }
+              return { ...prev, itemOverrides: nextOverrides };
+            });
+            if (externalPaths.length === 0 && targetFence) {
+              showToast(`已移入分区「${targetFence.title}」`);
+            }
+          }
+        }
+
+        if (externalPaths.length > 0) {
+          (async () => {
+            try {
+              const importedPaths = await importPathsToDesktop(externalPaths);
+              if (importedPaths.length > 0) {
+                setState((prev) => {
+                  const nextOverrides = { ...prev.itemOverrides };
+                  for (const np of importedPaths) {
+                    nextOverrides[np.toLowerCase()] = fenceId;
+                  }
+                  return { ...prev, itemOverrides: nextOverrides };
+                });
+              }
+              await refreshItems();
+              const firstBase = externalPaths[0].split(/[\\/]/).pop() || "文件";
+              const label =
+                externalPaths.length > 1
+                  ? `${firstBase} 等 ${externalPaths.length} 项`
+                  : firstBase;
+              showToast(
+                targetFence
+                  ? `已将「${label}」放入桌面分区「${targetFence.title}」`
+                  : `已将「${label}」放入桌面`
+              );
+            } catch (err) {
+              showToast(`放入桌面失败: ${String(err)}`);
+            }
+          })();
+        }
+      }
+    }
+  }, [osDrag, refreshItems, showToast]);
+
   const handleStartIconDrag = useCallback(
     (item: DesktopItem, startEvent: React.PointerEvent) => {
       if (startEvent.button !== 0) return;
@@ -998,6 +1215,25 @@ export default function App() {
           if (dist < 6) return;
           started = true;
           setSelectedItemId(item.id);
+
+          // In Windows Tauri app: launch genuine Windows Shell OLE DoDragDrop immediately!
+          // Works natively with WeChat, QQ, Chrome, Explorer, WPS/Office, AND FluentDesk's own fences/folders/shredder!
+          if (isTauri()) {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            setNativeDraggingId(item.id);
+            startNativeFileDrag([item.path])
+              .then((effect) => {
+                if (effect === "move") {
+                  refreshItems();
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                setNativeDraggingId(null);
+              });
+            return;
+          }
         }
         lastHit = hitTestDropTarget(ev.clientX, ev.clientY);
         setActiveIconDrag({
@@ -1024,7 +1260,7 @@ export default function App() {
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
     },
-    [handleDropItemToFence, triggerShredDesktopItem]
+    [handleDropItemToFence, refreshItems, triggerShredDesktopItem]
   );
 
   const handleShredExternalPaths = useCallback(
@@ -1172,6 +1408,11 @@ export default function App() {
         entries: [
           { label: "打开", shortcut: "Enter", onClick: () => handleOpenItem(item) },
           {
+            label: "📋 复制文件（可粘贴到微信/QQ）",
+            shortcut: "Ctrl+C",
+            onClick: () => handleCopyItem(item),
+          },
+          {
             label: "在资源管理器中显示",
             onClick: () => revealItem(item.path).catch((err) => showToast(String(err))),
           },
@@ -1207,7 +1448,7 @@ export default function App() {
         ],
       });
     },
-    [handleDropItemToFence, handleOpenItem, refreshItems, showToast, state.fences, triggerShredDesktopItem]
+    [handleCopyItem, handleDropItemToFence, handleOpenItem, refreshItems, showToast, state.fences, triggerShredDesktopItem]
   );
 
   const handleFenceContextMenu = useCallback(
@@ -1364,10 +1605,12 @@ export default function App() {
             iconSize={state.settings.iconSize}
             snapToGrid={state.settings.snapToGrid}
             selectedItemId={selectedItemId}
-            draggingItemId={activeIconDrag?.item.id ?? null}
+            draggingItemId={nativeDraggingId ?? activeIconDrag?.item.id ?? null}
             isDropHighlighted={
-              activeIconDrag?.targetType === "fence" && activeIconDrag.targetFenceId === fence.id
+              (activeIconDrag?.targetType === "fence" && activeIconDrag.targetFenceId === fence.id) ||
+              (osDropTarget.type === "fence" && osDropTarget.fenceId === fence.id)
             }
+            dropTargetFolderPath={osDropTarget.type === "folder" ? osDropTarget.folderPath : null}
             repelled={repelledIds.includes(fence.id)}
             onSelectItem={setSelectedItemId}
             onOpenItem={handleOpenItem}

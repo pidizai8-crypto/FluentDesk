@@ -485,6 +485,14 @@ body,
   border-color: rgba(96, 205, 255, 0.42);
 }
 
+.desktop-icon-tile.folder-drop-target,
+.desktop-list-row.folder-drop-target {
+  background: rgba(251, 191, 36, 0.22);
+  border-color: rgba(251, 191, 36, 0.88);
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.55), 0 6px 18px rgba(251, 191, 36, 0.22);
+  transform: scale(1.02);
+}
+
 .list-icon-wrap {
   width: 24px;
   height: 24px;

@@ -73,6 +73,56 @@ fn create_desktop_entry(is_dir: bool, base_name: String) -> Result<String, Strin
 }
 
 #[tauri::command]
+async fn start_native_file_drag(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Result<String, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口未就绪".to_string())?;
+    let raw_hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
+
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    app.run_on_main_thread(move || {
+        let res = desktop::start_native_file_drag(raw_hwnd, &paths);
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("调度原生拖拽失败: {}", e))?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .unwrap_or_else(|_| Err("原生拖拽会话已中断".to_string()))
+    })
+    .await
+    .map_err(|e| format!("等待拖拽结果异常: {}", e))?
+}
+
+#[tauri::command]
+fn copy_paths_to_clipboard(paths: Vec<String>) -> Result<(), String> {
+    desktop::copy_paths_to_clipboard(&paths)
+}
+
+#[tauri::command]
+async fn move_or_copy_paths_to_dir(
+    paths: Vec<String>,
+    dest_dir: String,
+    move_files: bool,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop::move_or_copy_paths_to_dir(&paths, &dest_dir, move_files)
+    })
+    .await
+    .map_err(|e| format!("文件传输任务异常: {}", e))?
+}
+
+#[tauri::command]
+async fn import_paths_to_desktop(paths: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || desktop::import_paths_to_desktop(&paths))
+        .await
+        .map_err(|e| format!("导入桌面文件异常: {}", e))?
+}
+
+#[tauri::command]
 async fn get_live_weather(custom_city: Option<String>) -> Result<WeatherData, String> {
     tauri::async_runtime::spawn_blocking(move || weather::fetch_live_weather(custom_city))
         .await
@@ -215,6 +265,10 @@ pub fn run() {
             open_recycle_bin,
             update_interactive_regions,
             create_desktop_entry,
+            start_native_file_drag,
+            copy_paths_to_clipboard,
+            move_or_copy_paths_to_dir,
+            import_paths_to_desktop,
             get_live_weather,
             rename_item,
             set_native_icons_visible,

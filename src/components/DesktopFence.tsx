@@ -23,6 +23,7 @@ interface DesktopFenceProps {
   selectedItemId: string | null;
   draggingItemId: string | null;
   isDropHighlighted: boolean;
+  dropTargetFolderPath: string | null;
   repelled?: boolean;
   onSelectItem: (id: string | null) => void;
   onOpenItem: (item: DesktopItem) => void;
@@ -71,6 +72,7 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
   selectedItemId,
   draggingItemId,
   isDropHighlighted,
+  dropTargetFolderPath,
   repelled,
   onSelectItem,
   onOpenItem,
@@ -253,11 +255,16 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
               {items.map((item) => (
                 <div
                   key={item.id}
+                  data-folder-path={item.isDir ? item.path : undefined}
                   onPointerDown={(e) => onStartIconDrag(item, e)}
                   className={`desktop-icon-tile ${selectedItemId === item.id ? "selected" : ""} ${
                     draggingItemId === item.id ? "icon-dragging-source" : ""
+                  } ${
+                    item.isDir && dropTargetFolderPath?.toLowerCase() === item.path.toLowerCase()
+                      ? "folder-drop-target"
+                      : ""
                   }`}
-                  title={`${item.path}\n（按住可拖至其他分区或拖入碎纸机）`}
+                  title={`${item.path}\n（按住可拖至微信/QQ/其他程序、文件夹、其他分区或碎纸机；Ctrl+C 复制文件）`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectItem(item.id);
@@ -294,11 +301,16 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
               {items.map((item) => (
                 <div
                   key={item.id}
+                  data-folder-path={item.isDir ? item.path : undefined}
                   onPointerDown={(e) => onStartIconDrag(item, e)}
                   className={`desktop-list-row ${selectedItemId === item.id ? "selected" : ""} ${
                     draggingItemId === item.id ? "icon-dragging-source" : ""
+                  } ${
+                    item.isDir && dropTargetFolderPath?.toLowerCase() === item.path.toLowerCase()
+                      ? "folder-drop-target"
+                      : ""
                   }`}
-                  title={`${item.path}\n（按住可拖至其他分区或拖入碎纸机）`}
+                  title={`${item.path}\n（按住可拖至微信/QQ/其他程序、文件夹、其他分区或碎纸机；Ctrl+C 复制文件）`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectItem(item.id);
