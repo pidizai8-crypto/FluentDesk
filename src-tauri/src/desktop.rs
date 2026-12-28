@@ -189,17 +189,21 @@ pub fn start_click_through_controller(app: tauri::AppHandle) {
                         WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
                     };
                     let h = HWND(raw_hwnd as *mut core::ffi::c_void);
-                    let click_through_bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
+                    // Keep WS_EX_LAYERED permanently enabled so DWM never tears down/rebuilds
+                    // the DirectComposition layered surface (prevents hover shadow flicker).
+                    // Toggle ONLY WS_EX_TRANSPARENT for hit-test click-through!
+                    let base_bits = (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0) as isize;
+                    let transparent_bit = WS_EX_TRANSPARENT.0 as isize;
                     unsafe {
                         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
                         let next_ex = if want_ignore {
-                            (ex | click_through_bits | WS_EX_TOOLWINDOW.0 as isize)
-                                & !(WS_EX_APPWINDOW.0 as isize)
+                            (ex | base_bits | transparent_bit) & !(WS_EX_APPWINDOW.0 as isize)
                         } else {
-                            ((ex & !click_through_bits) | WS_EX_TOOLWINDOW.0 as isize)
-                                & !(WS_EX_APPWINDOW.0 as isize)
+                            ((ex & !transparent_bit) | base_bits) & !(WS_EX_APPWINDOW.0 as isize)
                         };
-                        SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex);
+                        if next_ex != ex {
+                            SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex);
+                        }
                     }
                 });
             }
@@ -1146,8 +1150,8 @@ pub fn init_desktop_bottom_window(window: &tauri::WebviewWindow) -> Result<(), S
             GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
             GWLP_HWNDPARENT, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, SPI_GETWORKAREA,
             SWP_FRAMECHANGED, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-            WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
+            WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         };
 
         let raw = window.hwnd().map_err(|e| e.to_string())?;
@@ -1177,10 +1181,11 @@ pub fn init_desktop_bottom_window(window: &tauri::WebviewWindow) -> Result<(), S
             let clean_style = style & !((WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize);
             SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style);
 
-            // 4. Hide from Alt+Tab and Taskbar (must run AFTER window.show())
+            // 4. Hide from Alt+Tab and Taskbar and set WS_EX_LAYERED once persistently
+            //    so toggling WS_EX_TRANSPARENT later never flashes DWM shadows
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let new_style =
-                (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            let new_style = (ex_style | WS_EX_TOOLWINDOW.0 as isize | WS_EX_LAYERED.0 as isize)
+                & !(WS_EX_APPWINDOW.0 as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
 
             // 5. Set Desktop Host (Progman/WorkerW) as Owner AFTER window.show()

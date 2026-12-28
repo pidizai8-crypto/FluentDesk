@@ -101,14 +101,20 @@ body,
   padding: 0 8px 0 14px;
   border-radius: 999px;
   background: var(--acrylic-bg);
-  backdrop-filter: blur(var(--box-blur)) saturate(170%);
-  -webkit-backdrop-filter: blur(var(--box-blur)) saturate(170%);
   border: 1px solid var(--stroke);
   border-top-color: var(--stroke-top);
   box-shadow: var(--shadow-sm);
   display: flex;
   align-items: center;
   gap: 8px;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  isolation: isolate;
+}
+
+.preview-wallpaper .quick-pill {
+  backdrop-filter: blur(var(--box-blur)) saturate(170%);
+  -webkit-backdrop-filter: blur(var(--box-blur)) saturate(170%);
 }
 
 .pill-search-box {
@@ -189,11 +195,16 @@ body,
   overflow-y: auto;
   border-radius: 12px;
   background: var(--mica-bg);
-  backdrop-filter: blur(32px);
   border: 1px solid var(--stroke);
   border-top-color: var(--stroke-top);
   box-shadow: var(--shadow-lg);
   padding: 6px;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+}
+
+.preview-wallpaper .search-dropdown {
+  backdrop-filter: blur(32px);
 }
 
 .search-result-row {
@@ -228,8 +239,6 @@ body,
 .fence-box {
   position: absolute;
   background: var(--acrylic-bg);
-  backdrop-filter: blur(var(--box-blur)) saturate(165%);
-  -webkit-backdrop-filter: blur(var(--box-blur)) saturate(165%);
   border-radius: var(--box-radius);
   border: 1px solid var(--stroke);
   border-top-color: var(--stroke-top);
@@ -237,12 +246,29 @@ body,
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  contain: layout style;
+  isolation: isolate;
   transition:
     left 0.2s cubic-bezier(0.22, 1, 0.36, 1),
     top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
     border-color 0.16s ease,
     box-shadow 0.16s ease,
     border-radius 0.15s ease;
+}
+
+/* Only apply CSS backdrop-filter when an in-DOM custom wallpaper/video exists behind fences.
+   In transparent desktop mode (no DOM backdrop), Chromium's backdrop-filter on a transparent
+   DirectComposition swapchain triggers partial-tile horizontal shadow seams & flicker! */
+.preview-wallpaper .fence-box {
+  backdrop-filter: blur(var(--box-blur)) saturate(165%);
+  -webkit-backdrop-filter: blur(var(--box-blur)) saturate(165%);
+}
+
+.weather-widget,
+.shredder-widget {
+  contain: layout paint style;
 }
 
 .fence-box.dragging {
@@ -1062,7 +1088,6 @@ body,
   padding: 0 14px;
   border-radius: 999px;
   background: var(--acrylic-bg);
-  backdrop-filter: blur(24px);
   border: 1px solid var(--stroke);
   color: var(--text-primary);
   font-size: 12px;
@@ -1071,6 +1096,12 @@ body,
   gap: 6px;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+}
+
+.preview-wallpaper .restore-pill {
+  backdrop-filter: blur(24px);
 }
 
 /* Toast Feedback */
