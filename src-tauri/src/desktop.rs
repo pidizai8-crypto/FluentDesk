@@ -1576,3 +1576,112 @@ pub fn import_paths_to_desktop(paths: &[String]) -> Result<Vec<String>, String> 
     let desktop = dirs::desktop_dir().ok_or("无法定位用户桌面目录")?;
     move_or_copy_paths_to_dir(paths, &desktop.to_string_lossy(), false)
 }
+
+#[cfg(windows)]
+const AUTO_START_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const AUTO_START_VALUE_NAME: &str = "FluentDesk";
+
+/// Reads whether FluentDesk is currently registered in HKCU\...\Run (default is disabled/false).
+pub fn get_auto_start_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+            REG_VALUE_TYPE,
+        };
+
+        let subkey = to_wide_null(AUTO_START_RUN_SUBKEY);
+        let value_name = to_wide_null(AUTO_START_VALUE_NAME);
+        let mut hkey = HKEY::default();
+
+        unsafe {
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                0,
+                KEY_READ,
+                &mut hkey,
+            )
+            .is_err()
+            {
+                return false;
+            }
+
+            let mut val_type = REG_VALUE_TYPE::default();
+            let mut size: u32 = 0;
+            let exists = RegQueryValueExW(
+                hkey,
+                PCWSTR(value_name.as_ptr()),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut size),
+            )
+            .is_ok()
+                && size > 2;
+
+            let _ = RegCloseKey(hkey);
+            exists
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Enables or disables Windows boot auto-start via HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
+/// Requires no admin rights and cleanly deletes the registry value when disabled.
+pub fn set_auto_start_enabled(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegSetValueExW, HKEY,
+            HKEY_CURRENT_USER, REG_SZ,
+        };
+
+        let subkey = to_wide_null(AUTO_START_RUN_SUBKEY);
+        let value_name = to_wide_null(AUTO_START_VALUE_NAME);
+        let mut hkey = HKEY::default();
+
+        unsafe {
+            RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &mut hkey)
+                .ok()
+                .map_err(|e| format!("打开系统启动项注册表失败: {}", e))?;
+
+            let res = if enabled {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("无法获取当前程序路径: {}", e))?;
+                let cmd = format!("\"{}\"", exe.to_string_lossy());
+                let wide_cmd = to_wide_null(&cmd);
+                let byte_slice = std::slice::from_raw_parts(
+                    wide_cmd.as_ptr() as *const u8,
+                    wide_cmd.len() * std::mem::size_of::<u16>(),
+                );
+                RegSetValueExW(hkey, PCWSTR(value_name.as_ptr()), 0, REG_SZ, Some(byte_slice))
+                    .ok()
+                    .map_err(|e| format!("写入开机自启动失败: {}", e))
+            } else {
+                let del = RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr()));
+                if del.is_ok() || del == ERROR_FILE_NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(format!("移除开机自启动失败: {:?}", del))
+                }
+            };
+
+            let _ = RegCloseKey(hkey);
+            res?;
+        }
+        Ok(get_auto_start_enabled())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Ok(false)
+    }
+}

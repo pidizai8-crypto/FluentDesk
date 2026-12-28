@@ -145,6 +145,16 @@ fn get_native_icons_visible() -> bool {
 }
 
 #[tauri::command]
+fn get_auto_start() -> bool {
+    desktop::get_auto_start_enabled()
+}
+
+#[tauri::command]
+fn set_auto_start(enabled: bool) -> Result<bool, String> {
+    desktop::set_auto_start_enabled(enabled)
+}
+
+#[tauri::command]
 fn set_desktop_layer(app: tauri::AppHandle, pinned_top: bool) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         desktop::set_window_z_layer(&win, pinned_top)?;
@@ -273,6 +283,8 @@ pub fn run() {
             rename_item,
             set_native_icons_visible,
             get_native_icons_visible,
+            get_auto_start,
+            set_auto_start,
             set_desktop_layer,
             reset_workarea,
             load_layout_state,

@@ -30,6 +30,7 @@ import {
   copyPathsToClipboard,
   createDesktopEntry,
   emptyRecycleBin,
+  getAutoStart,
   getDesktopItems,
   getLiveWeather,
   getNativeIconsVisible,
@@ -52,6 +53,7 @@ import {
   renameItem,
   revealItem,
   saveLayoutState,
+  setAutoStart,
   setDesktopLayer,
   setNativeIconsVisible,
   shredPathsToTrash,
@@ -128,6 +130,7 @@ export default function App() {
   const [fencesHidden, setFencesHidden] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nativeIconsVisible, setNativeVisible] = useState(true);
+  const [autoStartEnabled, setAutoStartEnabled] = useState(false);
   const [recycleInfo, setRecycleInfo] = useState<RecycleBinInfo>({ itemCount: 0, sizeBytes: 0 });
   const [osDrag, setOsDrag] = useState<OsFileDragPayload | null>(null);
   const [osDropTarget, setOsDropTarget] = useState<{
@@ -440,14 +443,16 @@ export default function App() {
       setViewport(curVp);
 
       const defaults = createInitialState(curVp.width, curVp.height);
-      const [saved, nativeVis, rbInfo, savedWallpaper] = await Promise.all([
+      const [saved, nativeVis, rbInfo, savedWallpaper, autoStart] = await Promise.all([
         loadLayoutState(),
         getNativeIconsVisible(),
         getRecycleBinInfo(),
         loadWallpaperMedia(),
+        getAutoStart(),
       ]);
       if (!mounted) return;
       setRecycleInfo(rbInfo);
+      setAutoStartEnabled(autoStart);
       if (savedWallpaper) {
         setWallpaperMedia(savedWallpaper);
       }
@@ -916,6 +921,19 @@ export default function App() {
       }
     },
     [showToast, updateSettings]
+  );
+
+  const handleToggleAutoStart = useCallback(
+    async (enable: boolean) => {
+      try {
+        const actual = await setAutoStart(enable);
+        setAutoStartEnabled(actual);
+        showToast(actual ? "已开启开机自启动" : "已关闭开机自启动");
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast]
   );
 
   const handleOpenItem = useCallback(
@@ -1741,6 +1759,7 @@ export default function App() {
         settings={state.settings}
         snapshots={state.snapshots}
         nativeIconsVisible={nativeIconsVisible}
+        autoStartEnabled={autoStartEnabled}
         viewportLabel={`${viewport.width} × ${viewport.height}`}
         savedResolutionCount={savedResCount}
         defaultWallpaperUrl={defaultWallpaperImg}
@@ -1753,6 +1772,7 @@ export default function App() {
         }}
         onUpdateSettings={updateSettings}
         onToggleNativeIcons={handleToggleNativeIcons}
+        onToggleAutoStart={handleToggleAutoStart}
         onAutoOrganize={handleAutoOrganize}
         onAdaptToScreen={handleAdaptToCurrentScreen}
         onResetLayout={handleResetLayout}

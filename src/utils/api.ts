@@ -150,6 +150,16 @@ export async function getNativeIconsVisible(): Promise<boolean> {
   return invoke<boolean>("get_native_icons_visible");
 }
 
+export async function getAutoStart(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("get_auto_start");
+}
+
+export async function setAutoStart(enabled: boolean): Promise<boolean> {
+  if (!isTauri()) return enabled;
+  return invoke<boolean>("set_auto_start", { enabled });
+}
+
 export async function setDesktopLayer(pinnedTop: boolean): Promise<void> {
   if (!isTauri()) return;
   await invoke("set_desktop_layer", { pinnedTop });

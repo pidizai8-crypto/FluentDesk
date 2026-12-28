@@ -21,6 +21,7 @@ interface ControlCenterProps {
   settings: AppSettings;
   snapshots: LayoutSnapshot[];
   nativeIconsVisible: boolean;
+  autoStartEnabled: boolean;
   viewportLabel: string;
   savedResolutionCount: number;
   defaultWallpaperUrl: string;
@@ -30,6 +31,7 @@ interface ControlCenterProps {
   onPickWallpaperMedia: () => void;
   onResetWallpaper: () => void;
   onToggleNativeIcons: (hideNative: boolean) => void;
+  onToggleAutoStart: (enable: boolean) => void;
   onAutoOrganize: () => void;
   onAdaptToScreen: () => void;
   onResetLayout: () => void;
@@ -53,6 +55,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   settings,
   snapshots,
   nativeIconsVisible,
+  autoStartEnabled,
   viewportLabel,
   savedResolutionCount,
   defaultWallpaperUrl,
@@ -62,6 +65,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   onPickWallpaperMedia,
   onResetWallpaper,
   onToggleNativeIcons,
+  onToggleAutoStart,
   onAutoOrganize,
   onAdaptToScreen,
   onResetLayout,
@@ -141,6 +145,19 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                   <button
                     className={`fluent-switch ${!nativeIconsVisible ? "on" : ""}`}
                     onClick={() => onToggleNativeIcons(nativeIconsVisible)}
+                  />
+                </div>
+
+                <div className="setting-row">
+                  <div>
+                    <div className="setting-title">开机自动启动</div>
+                    <div className="setting-desc">
+                      默认关闭；开启后自动写入当前用户 Windows 启动项，开机进入桌面时随系统自动运行，关闭即彻底清除启动项。
+                    </div>
+                  </div>
+                  <button
+                    className={`fluent-switch ${autoStartEnabled ? "on" : ""}`}
+                    onClick={() => onToggleAutoStart(!autoStartEnabled)}
                   />
                 </div>
 
