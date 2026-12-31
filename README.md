@@ -7,14 +7,14 @@ FluentDesk 是一款 Windows 和 macOS 桌面整理工具。把文件按类型�
 | 系统 | 版本 | 适用设备 | 下载 |
 | --- | --- | --- | --- |
 | Windows 10 / 11 | v1.1.0 | x64 | [Windows 便携版 ZIP](https://github.com/pidizai8-crypto/FluentDesk/releases/download/v1.1.0/FluentDesk-v1.1.0-Windows-x64-Portable.zip) |
-| macOS | v1.1.0 | Apple 芯片（M 系列，arm64） | 构建中 |
-| macOS | v1.1.0 | Intel 处理器（x86_64） | 构建中 |
+| macOS | v1.1.0 | Apple 芯片（M 系列，arm64） | [Apple 芯片版 ZIP](https://github.com/pidizai8-crypto/FluentDesk/releases/download/macos-v1.1.0/FluentDesk-v1.1.0-macOS-Apple-Silicon-arm64.zip) |
+| macOS | v1.1.0 | Intel 处理器（x86_64） | [Intel 版 ZIP](https://github.com/pidizai8-crypto/FluentDesk/releases/download/macos-v1.1.0/FluentDesk-v1.1.0-macOS-Intel-x86_64.zip) |
 
 **Windows**　解压后双击 `FluentDesk.exe`，需要 WebView2 运行时。升级前请通过系统托盘退出旧版。已开启开机自启时，建议沿用原程序路径。[Windows 使用说明](docs/Windows.md)
 
 **macOS**　从苹果菜单打开「关于本机」查看芯片类型。解压后将 `FluentDesk.app` 拖入「应用程序」，启动后从菜单栏打开控制中心。下载包未经 Apple Developer ID 签名或公证，macOS 可能拦截首次打开。[macOS 使用说明](docs/macOS.md)
 
-[Windows 更新说明](https://github.com/pidizai8-crypto/FluentDesk/releases/tag/v1.1.0) · [全部版本](https://github.com/pidizai8-crypto/FluentDesk/releases)
+[Windows 更新说明](https://github.com/pidizai8-crypto/FluentDesk/releases/tag/v1.1.0) · [macOS 更新说明](https://github.com/pidizai8-crypto/FluentDesk/releases/tag/macos-v1.1.0) · [全部版本](https://github.com/pidizai8-crypto/FluentDesk/releases)
 
 ## 功能与平台差异
 
