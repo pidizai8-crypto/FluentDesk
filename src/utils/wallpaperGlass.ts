@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { layoutRect } from "./panelDrag";
 
 type Plate = {
   canvas: HTMLCanvasElement;
@@ -77,7 +78,7 @@ export function useWallpaperGlass(source: string | null, blur: number) {
     const syncPlates = () => {
       const old = plates;
       plates = Array.from(document.querySelectorAll<HTMLCanvasElement>(".panel-glass"), canvas => {
-        const r = canvas.getBoundingClientRect();
+        const r = layoutRect(canvas);
         return { canvas, x: r.left, y: r.top, width: r.width, height: r.height };
       }).filter(p => p.width > 0 && p.height > 0);
       if (document.hidden || !plates.length) return;

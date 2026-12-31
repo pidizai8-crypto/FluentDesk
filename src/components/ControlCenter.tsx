@@ -280,7 +280,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                 <div className="setting-row">
                   <div>
                     <div className="setting-title">16px 磁吸网格对齐</div>
-                    <div className="setting-desc">拖拽或缩放分区盒时自动贴齐 16px 网格，保持整齐秩序</div>
+                    <div className="setting-desc">拖动时跟随鼠标，松手后对齐 16 像素网格。缩放时按网格调整大小。</div>
                   </div>
                   <button
                     className={`fluent-switch ${settings.snapToGrid ? "on" : ""}`}
@@ -291,7 +291,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                 <div className="setting-row">
                   <div>
                     <div className="setting-title">磁铁互斥力（防重叠屏障）</div>
-                    <div className="setting-desc">拖动或缩放任意面板靠近其他区域时，产生同极磁铁般的排斥力：其他区域原地不动，当前面板无法覆盖过去并沿边缘顺滑滑动</div>
+                    <div className="setting-desc">碰到其他面板时可沿边滑动，松手后回弹并留出 12 像素间距。其他面板保持原位。</div>
                   </div>
                   <button
                     className={`fluent-switch ${settings.preventOverlap ? "on" : ""}`}

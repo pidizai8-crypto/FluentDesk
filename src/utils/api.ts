@@ -80,10 +80,11 @@ export async function openRecycleBin(): Promise<void> {
 
 export async function updateInteractiveRegions(
   rects: HitRect[],
-  forceInteractive: boolean
+  forceInteractive: boolean,
+  playingVideo: boolean
 ): Promise<void> {
   if (!isTauri()) return;
-  await invoke("update_interactive_regions", { rects, forceInteractive });
+  await invoke("update_interactive_regions", { rects, forceInteractive, playingVideo });
 }
 
 export async function createDesktopEntry(isDir: boolean, baseName: string): Promise<string> {

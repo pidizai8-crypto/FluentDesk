@@ -4,7 +4,7 @@ use crate::desktop::{interactive_state, RecycleBinInfo};
 use crate::displays::{Display, WorkArea};
 use base64::Engine;
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
@@ -33,7 +33,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const AUTO_START_LABEL: &str = "com.fluentdesk.desktop";
@@ -43,6 +43,11 @@ static RAISED_LABEL: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static MODIFIED_NATIVE_ICONS: AtomicBool = AtomicBool::new(false);
 static SESSION_TRASH_STATS: OnceLock<Mutex<RecycleBinInfo>> = OnceLock::new();
 static SCREEN_OBSERVER_INSTALLED: AtomicBool = AtomicBool::new(false);
+static HIT_TEST_DIRTY: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn invalidate_hit_test() {
+    HIT_TEST_DIRTY.store(true, Ordering::Release);
+}
 
 fn raised_label_lock() -> &'static Mutex<Option<String>> {
     RAISED_LABEL.get_or_init(|| Mutex::new(None))
@@ -321,6 +326,7 @@ pub fn set_window_z_layer(
             ns_win.setLevel(desktop_window_level());
             ns_win.orderBack(None);
         }
+        invalidate_hit_test();
         Ok(())
     })?
 }
@@ -339,16 +345,30 @@ pub fn on_window_focus_lost(window: &WebviewWindow) {
 pub fn start_click_through_controller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut ignoring: HashMap<String, bool> = HashMap::new();
-        let mut tick: u32 = 0;
+        let mut cursor = None;
+        let mut last_change = Instant::now();
+        let mut last_layer_check = last_change;
 
         loop {
-            std::thread::sleep(Duration::from_millis(16));
-            tick = tick.wrapping_add(1);
+            let idle = last_change.elapsed() >= Duration::from_secs(2);
+            std::thread::sleep(Duration::from_millis(if idle { 32 } else { 16 }));
 
             let Some(ev) = CGEvent::new(None) else {
                 continue;
             };
             let pt = CGEvent::location(Some(&ev));
+            let point = (pt.x, pt.y);
+            let dirty = HIT_TEST_DIRTY.swap(false, Ordering::AcqRel);
+            let check_layer = last_layer_check.elapsed() >= Duration::from_millis(750);
+            if dirty || cursor != Some(point) {
+                cursor = Some(point);
+                last_change = Instant::now();
+            } else if !check_layer {
+                continue;
+            }
+            if check_layer {
+                last_layer_check = Instant::now();
+            }
 
             let status = crate::displays::status(&app);
             ignoring.retain(|label, _| status.for_window(label).is_some());
@@ -382,11 +402,13 @@ pub fn start_click_through_controller(app: AppHandle) {
                 };
 
                 let changed = ignoring.get(label) != Some(&ignore);
-                let recheck_layer = tick % 45 == 0 && !is_raised;
+                let recheck_layer = check_layer && !is_raised;
                 if !changed && !recheck_layer {
                     continue;
                 }
-                ignoring.insert(label.clone(), ignore);
+                if changed {
+                    ignoring.insert(label.clone(), ignore);
+                }
 
                 let handle = app.clone();
                 let target_label = label.clone();
@@ -413,6 +435,12 @@ pub fn start_click_through_controller(app: AppHandle) {
 }
 
 pub fn extract_icon_png_data_url(path: &Path) -> Option<String> {
+    // The desktop scan runs on a long-lived worker without AppKit's event
+    // loop. Drain each icon's temporary Cocoa objects before reading the next.
+    autoreleasepool(|_| render_icon_png_data_url(path))
+}
+
+fn render_icon_png_data_url(path: &Path) -> Option<String> {
     let path_str = path.to_string_lossy();
     let ns_path = NSString::from_str(&path_str);
     let workspace = NSWorkspace::sharedWorkspace();

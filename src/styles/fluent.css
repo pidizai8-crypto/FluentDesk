@@ -304,9 +304,10 @@ body,
 }
 
 .fence-box.dragging {
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, border-radius 0.15s ease;
+  will-change: transform;
+  transition: none;
   border-color: var(--accent);
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--accent);
+  box-shadow: var(--shadow-sm), 0 0 0 1px var(--accent);
   z-index: 30 !important;
 }
 
@@ -317,7 +318,7 @@ body,
 
 .fence-box.dragging.repelled {
   border-color: #fbbf24;
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), 0 0 0 1.5px #fbbf24, 0 0 24px rgba(251, 191, 36, 0.25);
+  box-shadow: var(--shadow-sm), 0 0 0 1px #fbbf24;
 }
 
 .fence-box.drag-over {
@@ -331,6 +332,7 @@ body,
   left: 0;
   z-index: 31;
   pointer-events: none;
+  will-change: transform;
   padding: 8px 14px;
   border-radius: var(--box-radius);
   border: 2px solid var(--accent);
@@ -2056,19 +2058,9 @@ body,
     inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
-.weather-fullbleed.dragging {
-  border-color: var(--accent);
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--accent);
-}
-
 .weather-fullbleed.repelled {
   border-color: rgba(251, 191, 36, 0.72);
   box-shadow: 0 0 0 1.5px rgba(251, 191, 36, 0.42), 0 0 22px rgba(251, 191, 36, 0.16), var(--shadow-lg);
-}
-
-.weather-fullbleed.dragging.repelled {
-  border-color: #fbbf24;
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), 0 0 0 1.5px #fbbf24, 0 0 24px rgba(251, 191, 36, 0.25);
 }
 
 .weather-fullbleed.collapsed {

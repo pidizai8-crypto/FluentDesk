@@ -11,6 +11,7 @@ mod weather;
 
 use desktop::{DesktopItem, HitRect, RecycleBinInfo};
 use serde::Serialize;
+use std::sync::Arc;
 use storage::WallpaperMediaInfo;
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use weather::WeatherData;
@@ -25,7 +26,7 @@ struct OsFileDragPayload {
 }
 
 // Several windows can request the same desktop snapshot after a watcher event.
-static DESKTOP_ITEMS: std::sync::Mutex<Option<Vec<DesktopItem>>> = std::sync::Mutex::new(None);
+static DESKTOP_ITEMS: std::sync::Mutex<Option<Arc<[DesktopItem]>>> = std::sync::Mutex::new(None);
 
 fn invalidate_desktop_items(app: &tauri::AppHandle) {
     *DESKTOP_ITEMS.lock().unwrap() = None;
@@ -38,11 +39,11 @@ fn refresh_desktop(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-async fn get_desktop_items(force: bool) -> Result<Vec<DesktopItem>, String> {
+async fn get_desktop_items(force: bool) -> Result<Arc<[DesktopItem]>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut items = DESKTOP_ITEMS.lock().unwrap();
         if force || items.is_none() {
-            *items = Some(desktop::scan_desktop_items());
+            *items = Some(desktop::scan_desktop_items().into());
         }
         items.as_ref().unwrap().clone()
     })
@@ -92,8 +93,14 @@ fn update_interactive_regions(
     window: tauri::WebviewWindow,
     rects: Vec<HitRect>,
     force_interactive: bool,
+    playing_video: Option<bool>,
 ) {
-    desktop::update_interactive_regions(window.label(), rects, force_interactive);
+    desktop::update_interactive_regions(
+        window.label(),
+        rects,
+        force_interactive,
+        playing_video.unwrap_or(false),
+    );
 }
 
 #[tauri::command]

@@ -90,7 +90,7 @@ import {
   panelsOn, screenViewport, workspaceChanges,
 } from "./utils/workspace";
 import { useWallpaperGlass } from "./utils/wallpaperGlass";
-import { usePanelDrag, usePanelPreview } from "./utils/panelDrag";
+import { layoutRect, usePanelDrag, usePanelPreview } from "./utils/panelDrag";
 import { isMac, platformText } from "./utils/platform";
 
 // A toolbar-only display does not need the canvas engines or their images.
@@ -200,7 +200,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
   const startPanelDrag = usePanelDrag(workspace, screen, state, setWidgetDragLock, (id, placement) => {
     saveNow.current = true;
     setState(prev => movePanel(prev, id, placement));
-  });
+  }, () => showToast("这块屏幕没有足够的空位，请缩小分区或移开其他组件"));
 
   const compact = isCompactViewport(viewport.width, viewport.height);
   const sysSize = resolveWidgetSize(
@@ -301,6 +301,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
     activeIconDrag !== null;
 
   const lastHit = useRef("");
+  const playingVideo = state.settings.previewWallpaper && wallpaperMedia?.kind === "video";
   const syncHitRegions = useCallback(() => {
     syncGlass.current?.();
     const coordScale = screen.logicalCoords ? 1 : (window.devicePixelRatio || 1);
@@ -308,7 +309,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
     const rects: HitRect[] = [];
     nodes.forEach((el) => {
       if (fencesHidden && el.closest(".fences-layer")) return;
-      const r = el.getBoundingClientRect();
+      const r = layoutRect(el);
       if (r.width > 0 && r.height > 0) {
         rects.push({
           left: Math.floor(r.left * coordScale),
@@ -318,11 +319,11 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
         });
       }
     });
-    const key = JSON.stringify([forceInteractive, rects]);
+    const key = JSON.stringify([forceInteractive, playingVideo, rects]);
     if (lastHit.current === key) return;
     lastHit.current = key;
-    updateInteractiveRegions(rects, forceInteractive).catch(() => { lastHit.current = ""; });
-  }, [fencesHidden, forceInteractive, screen.logicalCoords, syncGlass]);
+    updateInteractiveRegions(rects, forceInteractive, playingVideo).catch(() => { lastHit.current = ""; });
+  }, [fencesHidden, forceInteractive, playingVideo, screen.logicalCoords, syncGlass]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(syncHitRegions);

@@ -1,6 +1,6 @@
 [package]
 name = "fluentdesk"
-version = "1.1.0"
+version = "1.1.1"
 description = "FluentDesk · 跨平台毛玻璃桌面整理与美化工具 (Windows / macOS)"
 authors = ["FluentDesk"]
 edition = "2021"
@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 notify = "6"
 sysinfo = "0.31"
@@ -23,6 +23,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 dirs = "5"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

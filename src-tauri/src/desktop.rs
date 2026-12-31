@@ -9,7 +9,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,7 +24,7 @@ pub struct DesktopItem {
     pub size: u64,
     pub modified: u64,
     pub category: String,
-    pub icon_data_url: Option<String>,
+    pub icon_data_url: Option<Arc<str>>,
     pub is_public: bool,
 }
 
@@ -48,6 +48,8 @@ pub struct HitRect {
 pub(crate) struct InteractiveState {
     pub(crate) rects: Vec<HitRect>,
     pub(crate) force_interactive: bool,
+    #[cfg(windows)]
+    playing_video: bool,
 }
 
 static INTERACTIVE_STATE: OnceLock<Mutex<HashMap<String, InteractiveState>>> = OnceLock::new();
@@ -59,18 +61,31 @@ pub(crate) fn interactive_state() -> &'static Mutex<HashMap<String, InteractiveS
     INTERACTIVE_STATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn update_interactive_regions(label: &str, rects: Vec<HitRect>, force_interactive: bool) {
+pub fn update_interactive_regions(
+    label: &str,
+    rects: Vec<HitRect>,
+    force_interactive: bool,
+    playing_video: bool,
+) {
+    #[cfg(not(windows))]
+    let _ = playing_video;
     interactive_state().lock().unwrap().insert(
         label.to_owned(),
         InteractiveState {
             rects,
             force_interactive,
+            #[cfg(windows)]
+            playing_video,
         },
     );
+    #[cfg(target_os = "macos")]
+    crate::desktop_macos::invalidate_hit_test();
 }
 
 pub fn forget_window(label: &str) {
     interactive_state().lock().unwrap().remove(label);
+    #[cfg(target_os = "macos")]
+    crate::desktop_macos::invalidate_hit_test();
 }
 
 #[cfg(windows)]
@@ -92,6 +107,31 @@ fn set_click_through(hwnd: windows::Win32::Foundation::HWND, ignore: bool) {
     }
 }
 
+// Change the WebView budget only when entering or leaving a sustained idle
+// period. Older WebView2 runtimes continue using their normal memory policy.
+#[cfg(windows)]
+fn set_idle_budget(win: &tauri::WebviewWindow, idle: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    let _ = win.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(view) = core.cast::<ICoreWebView2_19>() else {
+            return;
+        };
+        let level = if idle {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let _ = view.SetMemoryUsageTargetLevel(level);
+    });
+}
+
 /// One cursor sample for all windows. Hit regions are in local physical pixels.
 pub fn start_click_through_controller(app: tauri::AppHandle) {
     #[cfg(windows)]
@@ -101,7 +141,13 @@ pub fn start_click_through_controller(app: tauri::AppHandle) {
         use windows::Win32::Foundation::{HWND, POINT, RECT};
         use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
-        let mut ignoring = HashMap::new();
+        #[derive(Default)]
+        struct WindowState {
+            ignoring: Option<bool>,
+            idle_since: Option<std::time::Instant>,
+            low_budget: bool,
+        }
+        let mut states: HashMap<String, WindowState> = HashMap::new();
         let mut tick: u32 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(16));
@@ -111,7 +157,7 @@ pub fn start_click_through_controller(app: tauri::AppHandle) {
                 continue;
             }
             let status = crate::displays::status(&app);
-            ignoring.retain(|label: &String, _| status.for_window(label).is_some());
+            states.retain(|label, _| status.for_window(label).is_some());
             for screen in status.active() {
                 let label = screen.label.as_ref().unwrap();
                 let hwnd = HWND(screen.hwnd as *mut _);
@@ -128,24 +174,41 @@ pub fn start_click_through_controller(app: tauri::AppHandle) {
                     && unsafe { desktop_zorder_needs_fix(hwnd) };
                 let x = pt.x - area.x;
                 let y = pt.y - area.y;
-                let ignore = interactive_state()
-                    .lock()
-                    .unwrap()
-                    .get(label)
-                    .is_some_and(|state| {
-                        !state.force_interactive
-                            && !state.rects.iter().any(|r| {
-                                x >= r.left - 6
-                                    && x <= r.right + 6
-                                    && y >= r.top - 6
-                                    && y <= r.bottom + 6
-                            })
-                    });
-                let change = ignoring.get(label) != Some(&ignore);
-                if !change && !resize && !anchor {
+                let (ignore, playing_video) = {
+                    let regions = interactive_state().lock().unwrap();
+                    let Some(state) = regions.get(label) else {
+                        continue;
+                    };
+                    let hit = state.force_interactive
+                        || state.rects.iter().any(|r| {
+                            x >= r.left - 6
+                                && x <= r.right + 6
+                                && y >= r.top - 6
+                                && y <= r.bottom + 6
+                        });
+                    (!hit, state.playing_video)
+                };
+                if !states.contains_key(label) {
+                    states.insert(label.clone(), WindowState::default());
+                }
+                let state = states.get_mut(label).unwrap();
+                let low = if !ignore || playing_video {
+                    state.idle_since = None;
+                    false
+                } else {
+                    state
+                        .idle_since
+                        .get_or_insert_with(std::time::Instant::now)
+                        .elapsed()
+                        >= Duration::from_secs(30)
+                };
+                let budget_changed = low != state.low_budget;
+                let change = state.ignoring != Some(ignore);
+                if !change && !resize && !anchor && !budget_changed {
                     continue;
                 }
-                ignoring.insert(label.clone(), ignore);
+                state.ignoring = Some(ignore);
+                state.low_budget = low;
                 let handle = app.clone();
                 let label = label.clone();
                 let _ = app.run_on_main_thread(move || {
@@ -162,6 +225,9 @@ pub fn start_click_through_controller(app: tauri::AppHandle) {
                     }
                     if change {
                         set_click_through(h, ignore);
+                    }
+                    if budget_changed {
+                        set_idle_budget(&win, low);
                     }
                 });
             }
@@ -203,11 +269,10 @@ pub fn create_desktop_entry(is_dir: bool, base_name: &str) -> Result<String, Str
     Ok(candidate.to_string_lossy().to_string())
 }
 
-static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-
-fn icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
-    ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
+// One allocation per icon, shared with the current desktop snapshot. Retain
+// only the most recent version of an icon and discard removed files at refresh.
+type IconCache = HashMap<String, (u64, Option<Arc<str>>)>;
+static ICON_CACHE: OnceLock<Mutex<IconCache>> = OnceLock::new();
 
 pub fn desktop_directories() -> Vec<(PathBuf, bool)> {
     let mut dirs_list = Vec::new();
@@ -248,6 +313,9 @@ fn classify_item(ext: &str, is_dir: bool) -> &'static str {
 
 pub fn scan_desktop_items() -> Vec<DesktopItem> {
     let mut items = Vec::new();
+    let cache = ICON_CACHE.get_or_init(Default::default);
+    let mut old_icons = std::mem::take(&mut *cache.lock().unwrap());
+    let mut icons = IconCache::new();
 
     #[cfg(windows)]
     let initialized = unsafe {
@@ -320,7 +388,11 @@ pub fn scan_desktop_items() -> Vec<DesktopItem> {
             let id = path_str.to_lowercase();
             let category = classify_item(&ext, is_dir).to_string();
 
-            let icon_data_url = get_cached_icon(&path, &id, modified);
+            let icon_data_url = match old_icons.remove(&id) {
+                Some((ts, icon)) if ts == modified => icon,
+                _ => extract_icon_png_data_url(&path).map(Arc::<str>::from),
+            };
+            icons.insert(id.clone(), (modified, icon_data_url.clone()));
 
             items.push(DesktopItem {
                 id,
@@ -342,27 +414,9 @@ pub fn scan_desktop_items() -> Vec<DesktopItem> {
     if initialized {
         unsafe { windows::Win32::System::Com::CoUninitialize() };
     }
+    *cache.lock().unwrap() = icons;
     items.sort_by_cached_key(|item| item.name.to_lowercase());
     items
-}
-
-fn get_cached_icon(path: &Path, id: &str, modified: u64) -> Option<String> {
-    let cache_key = format!("{}::{}", id, modified);
-    if let Ok(guard) = icon_cache().lock() {
-        if let Some(cached) = guard.get(&cache_key) {
-            return cached.clone();
-        }
-    }
-
-    let extracted = extract_icon_png_data_url(path);
-
-    if let Ok(mut guard) = icon_cache().lock() {
-        if guard.len() > 600 {
-            guard.clear();
-        }
-        guard.insert(cache_key, extracted.clone());
-    }
-    extracted
 }
 
 #[cfg(target_os = "macos")]
