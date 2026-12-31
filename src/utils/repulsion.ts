@@ -58,6 +58,7 @@ function measurePanelHeight(panelId: string, fallback: number): number {
 
 /** Collects all currently visible panels (plus centered QuickPill as a magnetic no-cover barrier) */
 export function collectPanelRects(params: {
+  measureLocal?: boolean;
   fences: FenceConfig[];
   widgetPos: WidgetBoxLayout;
   shredderPos: WidgetBoxLayout;
@@ -71,6 +72,7 @@ export function collectPanelRects(params: {
   viewportH: number;
 }): PanelRect[] {
   const {
+    measureLocal = true,
     fences,
     widgetPos,
     shredderPos,
@@ -100,7 +102,7 @@ export function collectPanelRects(params: {
       x: widgetPos.x,
       y: widgetPos.y,
       width: sz.width,
-      height: widgetPos.collapsed ? 36 : measurePanelHeight(SYSTEM_WIDGET_ID, sz.height),
+      height: widgetPos.collapsed ? 36 : measureLocal ? measurePanelHeight(SYSTEM_WIDGET_ID, sz.height) : sz.height,
       locked: false,
     });
   }
@@ -112,7 +114,7 @@ export function collectPanelRects(params: {
       x: shredderPos.x,
       y: shredderPos.y,
       width: sz.width,
-      height: shredderPos.collapsed ? 36 : measurePanelHeight(SHREDDER_WIDGET_ID, sz.height),
+      height: shredderPos.collapsed ? 36 : measureLocal ? measurePanelHeight(SHREDDER_WIDGET_ID, sz.height) : sz.height,
       locked: false,
     });
   }
@@ -124,13 +126,13 @@ export function collectPanelRects(params: {
       x: weatherPos.x,
       y: weatherPos.y,
       width: sz.width,
-      height: weatherPos.collapsed ? 36 : measurePanelHeight(WEATHER_WIDGET_ID, sz.height),
+      height: weatherPos.collapsed ? 36 : measureLocal ? measurePanelHeight(WEATHER_WIDGET_ID, sz.height) : sz.height,
       locked: false,
     });
   }
 
   if (showQuickPill) {
-    const domPill = measureDomRect(".quick-pill");
+    const domPill = measureLocal && measureDomRect(".quick-pill");
     if (domPill) {
       rects.push({
         id: QUICK_PILL_ID,

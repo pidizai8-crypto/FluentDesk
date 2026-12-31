@@ -19,6 +19,7 @@ interface QuickPillProps {
   onToggleHidden: () => void;
   onOpenSettings: () => void;
   onRefresh: () => void;
+  onSearchChange: (active: boolean) => void;
 }
 
 export const QuickPill: React.FC<QuickPillProps> = ({
@@ -30,6 +31,7 @@ export const QuickPill: React.FC<QuickPillProps> = ({
   onToggleHidden,
   onOpenSettings,
   onRefresh,
+  onSearchChange,
 }) => {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -65,7 +67,10 @@ export const QuickPill: React.FC<QuickPillProps> = ({
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [query]);
+    onSearchChange(Boolean(query.trim()));
+  }, [query, onSearchChange]);
+
+  useEffect(() => () => onSearchChange(false), [onSearchChange]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (matches.length === 0) return;
@@ -92,8 +97,9 @@ export const QuickPill: React.FC<QuickPillProps> = ({
       onContextMenu={(e) => e.stopPropagation()}
     >
       <div className="quick-pill" data-hit-region="true">
+        <canvas className="panel-glass" aria-hidden="true" />
         <div className="pill-search-box">
-          <Search size={14} style={{ opacity: 0.72, flexShrink: 0 }} />
+          <Search size={16} style={{ flexShrink: 0 }} />
           <input
             ref={inputRef}
             className="pill-input"
@@ -108,12 +114,12 @@ export const QuickPill: React.FC<QuickPillProps> = ({
         <div className="pill-sep" />
 
         <button className="pill-btn primary" onClick={onAutoOrganize} title="按文件类型一键整理桌面">
-          <Sparkles size={13} />
+          <Sparkles size={16} />
           一键整理
         </button>
 
         <button className="pill-btn" onClick={onCreateFence} title="新建桌面透明分区盒">
-          <FolderPlus size={13} />
+          <FolderPlus size={16} />
           新建分区
         </button>
 
@@ -122,18 +128,18 @@ export const QuickPill: React.FC<QuickPillProps> = ({
           onClick={onToggleHidden}
           title={fencesHidden ? "恢复显示所有桌面分区" : "隐藏分区展示纯净壁纸"}
         >
-          {fencesHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+          {fencesHidden ? <Eye size={16} /> : <EyeOff size={16} />}
           {fencesHidden ? "恢复桌面" : "纯净模式"}
         </button>
 
         <div className="pill-sep" />
 
         <button className="pill-btn icon-only" onClick={onRefresh} title="刷新桌面图标">
-          <RefreshCw size={13} />
+          <RefreshCw size={16} />
         </button>
 
         <button className="pill-btn icon-only" onClick={onOpenSettings} title="打开 FluentDesk 控制中心">
-          <Settings size={14} />
+          <Settings size={16} />
         </button>
       </div>
 

@@ -1,25 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eye } from "lucide-react";
 import defaultWallpaperImg from "./assets/wallpapers/default_wallpaper.jpg";
-import { ControlCenter } from "./components/ControlCenter";
+import { ControlCenter, type ControlTab } from "./components/ControlCenter";
 import { ContextMenu, type ContextMenuEntry } from "./components/ContextMenu";
 import { DesktopFence } from "./components/DesktopFence";
 import { FluentPromptModal } from "./components/FluentPromptModal";
 import { QuickPill } from "./components/QuickPill";
-import { SHREDDER_SKIN_META, ShredderWidget } from "./components/ShredderWidget";
+import { SHREDDER_SKIN_META } from "./utils/shredderSkins";
 import { SystemWidgetFence } from "./components/SystemWidgetFence";
-import { WeatherDioramaWidget } from "./components/WeatherDioramaWidget";
 import type {
   AppSettings,
   DesktopItem,
+  DisplayStatus,
   FenceConfig,
   HitRect,
   OsFileDragPayload,
   PersistedState,
   RecycleBinInfo,
-  ResolutionLayoutProfile,
   ShredVisualTrigger,
-  SystemStats,
   ViewportSize,
   WallpaperMediaInfo,
   WeatherData,
@@ -29,9 +27,11 @@ import {
   clearCustomWallpaper,
   copyPathsToClipboard,
   createDesktopEntry,
+  currentLabel,
   emptyRecycleBin,
   getAutoStart,
   getDesktopItems,
+  getDisplays,
   getLiveWeather,
   getNativeIconsVisible,
   getRecycleBinInfo,
@@ -40,47 +40,63 @@ import {
   loadLayoutState,
   loadWallpaperMedia,
   moveOrCopyPathsToDir,
+  onAutoStartChanged,
   onDesktopChanged,
+  onDisplaysChanged,
   onNativeIconsChanged,
   onOsFileDrag,
-  onSystemStats,
+  onSharedChanges,
+  onShredVisual,
+  sendShredVisual,
   onTrayAction,
+  onWallpaperChanged,
   onWorkareaChanged,
   openItem,
   openRecycleBin,
   pickWallpaperMedia,
   quitAndRestore,
+  refreshDesktop,
   renameItem,
   revealItem,
   saveLayoutState,
   setAutoStart,
   setDesktopLayer,
+  setDisplays,
   setNativeIconsVisible,
   shredPathsToTrash,
   startNativeFileDrag,
+  toggleFences,
   updateInteractiveRegions,
 } from "./utils/api";
 import {
-  adaptLayoutToViewport,
   assignItemsToFences,
-  createDefaultFences,
   createInitialState,
   formatBytes,
-  getViewportKey,
   getWidgetBounds,
-  inferSourceViewport,
+  getViewportKey,
   isCompactViewport,
   resolveWidgetSize,
 } from "./utils/categorize";
 import {
   collectPanelRects,
-  resolveStaticOverlaps,
   SHREDDER_WIDGET_ID,
-  solveMagneticMove,
   solveMagneticResize,
   SYSTEM_WIDGET_ID,
   WEATHER_WIDGET_ID,
 } from "./utils/repulsion";
+
+import {
+  adaptHome, createWorkspace, healScreen, hydrateWorkspace, mergeChanges, movePanel,
+  panelsOn, screenViewport, workspaceChanges,
+} from "./utils/workspace";
+import { useWallpaperGlass } from "./utils/wallpaperGlass";
+import { usePanelDrag, usePanelPreview } from "./utils/panelDrag";
+
+// A toolbar-only display does not need the canvas engines or their images.
+const ShredderWidget = React.lazy(() => import("./components/ShredderWidget")
+  .then(module => ({ default: module.ShredderWidget })));
+const WeatherDioramaWidget = React.lazy(() => import("./components/WeatherDioramaWidget")
+  .then(module => ({ default: module.WeatherDioramaWidget })));
 
 interface ActiveIconDrag {
   item: DesktopItem;
@@ -98,37 +114,45 @@ function readViewport(): ViewportSize {
   };
 }
 
-function withSyncedCurrentProfile(state: PersistedState, vp: ViewportSize): PersistedState {
-  const key = getViewportKey(vp.width, vp.height);
-  const profile: ResolutionLayoutProfile = {
-    viewport: vp,
-    fences: state.fences,
-    widgetPos: state.widgetPos,
-    shredderPos: state.shredderPos,
-    weatherPos: state.weatherPos,
-  };
-  return {
-    ...state,
-    version: 2,
-    layoutViewport: vp,
-    resolutionLayouts: {
-      ...(state.resolutionLayouts ?? {}),
-      [key]: profile,
-    },
-  };
+export default function App() {
+  const [displays, setStatus] = useState<DisplayStatus | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    const unlisten = onDisplaysChanged((next) => {
+      if (mounted) setStatus(next);
+    });
+    unlisten.then(() => getDisplays()).then((initial) => {
+      if (mounted) setStatus((prev) => prev ?? initial);
+    });
+    return () => {
+      mounted = false;
+      unlisten.then((stop) => stop());
+    };
+  }, []);
+
+  if (!displays?.screens.some((screen) => screen.label === currentLabel())) return null;
+  return <Desktop displays={displays} setStatus={setStatus} />;
 }
 
-export default function App() {
-  const [viewport, setViewport] = useState<ViewportSize>(() => readViewport());
-  const [state, setState] = useState<PersistedState>(() => {
-    const vp = readViewport();
-    return createInitialState(vp.width, vp.height);
-  });
+function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: (next: DisplayStatus) => void }) {
+  const workspace = useMemo(() => createWorkspace(displays), [displays]);
+  const screen = workspace.active.find(s => s.label === currentLabel())!;
+  const home = workspace.home;
+  const isHome = screen === home;
+  const [viewport, setViewport] = useState(readViewport);
+  const [state, setState] = useState(() => hydrateWorkspace(null, screenViewport(home)));
   const [hydrated, setHydrated] = useState(false);
+  const needsInitialSave = useRef(false);
+  const lastShared = useRef<PersistedState>(state);
+  const saveNow = useRef(false);
+  const [searching, setSearching] = useState(false);
+  const local = useMemo(() => panelsOn(state, workspace, screen, viewport), [state, workspace, screen, viewport]);
+  const preview = usePanelPreview();
   const [items, setItems] = useState<DesktopItem[]>([]);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [fencesHidden, setFencesHidden] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<ControlTab | null>(null);
   const [nativeIconsVisible, setNativeVisible] = useState(true);
   const [autoStartEnabled, setAutoStartEnabled] = useState(false);
   const [recycleInfo, setRecycleInfo] = useState<RecycleBinInfo>({ itemCount: 0, sizeBytes: 0 });
@@ -146,12 +170,10 @@ export default function App() {
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState<string | null>(null);
   const [wallpaperMedia, setWallpaperMedia] = useState<WallpaperMediaInfo | null>(null);
-  const [stats, setStats] = useState<SystemStats>({
-    cpuPercent: 18,
-    memPercent: 46,
-    memUsedGb: 14.2,
-    memTotalGb: 32.0,
-  });
+  const syncGlass = useWallpaperGlass(
+    hydrated && state.settings.previewWallpaper ? wallpaperMedia?.url ?? defaultWallpaperImg : null,
+    state.settings.blur
+  );
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -174,26 +196,29 @@ export default function App() {
   itemsRef.current = items;
   const activeOsPathsRef = useRef<string[]>([]);
   const lastOsFenceDropRef = useRef<string>("");
-  const activeKeyRef = useRef<string>(getViewportKey(viewport.width, viewport.height));
+  const startPanelDrag = usePanelDrag(workspace, screen, state, setWidgetDragLock, (id, placement) => {
+    saveNow.current = true;
+    setState(prev => movePanel(prev, id, placement));
+  });
 
   const compact = isCompactViewport(viewport.width, viewport.height);
   const sysSize = resolveWidgetSize(
     "system",
-    state.widgetPos,
+    local.widgetPos,
     viewport.width,
     viewport.height,
     state.settings.shredderSkin
   );
   const shredSize = resolveWidgetSize(
     "shredder",
-    state.shredderPos,
+    local.shredderPos,
     viewport.width,
     viewport.height,
     state.settings.shredderSkin
   );
   const weatherSize = resolveWidgetSize(
     "weather",
-    state.weatherPos,
+    local.weatherPos,
     viewport.width,
     viewport.height,
     state.settings.shredderSkin
@@ -207,36 +232,9 @@ export default function App() {
   }, []);
 
   const applyStaticHealToState = useCallback(
-    (candidate: PersistedState, vp: ViewportSize, focusId?: string | null): PersistedState => {
-      if (!candidate.settings.preventOverlap) {
-        return withSyncedCurrentProfile(candidate, vp);
-      }
-      const res = resolveStaticOverlaps({
-        fences: candidate.fences,
-        widgetPos: candidate.widgetPos,
-        shredderPos: candidate.shredderPos,
-        weatherPos: candidate.weatherPos,
-        showSystemWidget: candidate.settings.showSystemWidget,
-        showShredder: candidate.settings.showShredder,
-        showWeatherWidget: candidate.settings.showWeatherWidget,
-        showQuickPill: candidate.settings.showQuickPill,
-        shredderSkin: candidate.settings.shredderSkin,
-        viewportW: vp.width,
-        viewportH: vp.height,
-        focusId,
-      });
-      return withSyncedCurrentProfile(
-        {
-          ...candidate,
-          fences: res.fences,
-          widgetPos: res.widgetPos,
-          shredderPos: res.shredderPos,
-          weatherPos: res.weatherPos,
-        },
-        vp
-      );
-    },
-    []
+    (candidate: PersistedState, vp: ViewportSize, focusId?: string | null) =>
+      healScreen(candidate, workspace, screen, vp, focusId),
+    [workspace, screen]
   );
 
   const showToast = useCallback((msg: string) => {
@@ -248,15 +246,15 @@ export default function App() {
   const refreshRecycleBin = useCallback(async () => {
     try {
       const info = await getRecycleBinInfo();
-      setRecycleInfo(info);
+      setRecycleInfo(old => old.itemCount === info.itemCount && old.sizeBytes === info.sizeBytes ? old : info);
     } catch {
       // ignore
     }
   }, []);
 
-  const refreshItems = useCallback(async () => {
+  const refreshItems = useCallback(async (force = true) => {
     try {
-      const list = await getDesktopItems();
+      const list = await getDesktopItems(force);
       setItems(list);
     } catch (err) {
       showToast(`读取桌面文件失败: ${String(err)}`);
@@ -284,86 +282,26 @@ export default function App() {
     [showToast]
   );
 
-  // Switch or proportionally adapt layout whenever resolution / DPI / monitor workarea changes
-  const switchToViewport = useCallback(
-    (nextVp: ViewportSize, announce = true) => {
-      const nextKey = getViewportKey(nextVp.width, nextVp.height);
-      const prevKey = activeKeyRef.current;
-      setViewport(nextVp);
-
-      if (nextKey === prevKey) return;
-      activeKeyRef.current = nextKey;
-
-      setState((prev) => {
-        const prevVp = prev.layoutViewport ?? { width: nextVp.width, height: nextVp.height };
-        const savedMap: Record<string, ResolutionLayoutProfile> = {
-          ...(prev.resolutionLayouts ?? {}),
-          [prevKey]: {
-            viewport: prevVp,
-            fences: prev.fences,
-            widgetPos: prev.widgetPos,
-            shredderPos: prev.shredderPos,
-            weatherPos: prev.weatherPos,
-          },
-        };
-
-        const existingTarget = savedMap[nextKey];
-        let nextProfile: ResolutionLayoutProfile;
-        if (existingTarget) {
-          // Restore saved layout for this exact resolution (clamped safely to exact bounds)
-          nextProfile = adaptLayoutToViewport(
-            existingTarget,
-            nextVp.width,
-            nextVp.height,
-            prev.settings.snapToGrid,
-            prev.settings.shredderSkin
-          );
-        } else {
-          // First time on this resolution: smartly adapt from the outgoing layout
-          const sourceProfile = savedMap[prevKey];
-          nextProfile = adaptLayoutToViewport(
-            sourceProfile,
-            nextVp.width,
-            nextVp.height,
-            prev.settings.snapToGrid,
-            prev.settings.shredderSkin
-          );
-        }
-
-        savedMap[nextKey] = nextProfile;
-
-        return applyStaticHealToState(
-          {
-            ...prev,
-            version: 2,
-            layoutViewport: nextVp,
-            fences: nextProfile.fences,
-            widgetPos: nextProfile.widgetPos,
-            shredderPos: nextProfile.shredderPos,
-            weatherPos: nextProfile.weatherPos ?? prev.weatherPos,
-            resolutionLayouts: savedMap,
-          },
-          nextVp,
-          null
-        );
-      });
-
-      if (announce) {
-        showToast(`已自适应切换至 ${nextVp.width}×${nextVp.height} 桌面布局`);
-      }
-    },
-    [applyStaticHealToState, showToast]
-  );
+  // Only the home display changes the shared resolution profile.
+  useEffect(() => {
+    if (!hydrated) return;
+    setState(prev => {
+      const next = isHome ? adaptHome(prev, viewport) : prev;
+      return applyStaticHealToState(next, viewport);
+    });
+  }, [hydrated, viewport, isHome, applyStaticHealToState]);
 
   // Sync interactive widget bounding boxes to Rust so blank wallpaper clicks pass 100% natively to Windows Explorer!
   const forceInteractive =
-    settingsOpen ||
+    settingsTab !== null ||
     ctxMenu !== null ||
     promptModal !== null ||
     widgetDragLock ||
     activeIconDrag !== null;
 
+  const lastHit = useRef("");
   const syncHitRegions = useCallback(() => {
+    syncGlass.current?.();
     const dpr = window.devicePixelRatio || 1;
     const nodes = document.querySelectorAll<HTMLElement>('[data-hit-region="true"]');
     const rects: HitRect[] = [];
@@ -379,14 +317,19 @@ export default function App() {
         });
       }
     });
-    updateInteractiveRegions(rects, forceInteractive).catch(() => {});
-  }, [fencesHidden, forceInteractive]);
+    const key = JSON.stringify([forceInteractive, rects]);
+    if (lastHit.current === key) return;
+    lastHit.current = key;
+    updateInteractiveRegions(rects, forceInteractive).catch(() => { lastHit.current = ""; });
+  }, [fencesHidden, forceInteractive, syncGlass]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(syncHitRegions);
     return () => cancelAnimationFrame(raf);
   }, [
     syncHitRegions,
+    screen,
+    workspace,
     viewport,
     state.fences,
     state.widgetPos,
@@ -407,11 +350,7 @@ export default function App() {
       if (resizeTimer) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         const nextVp = readViewport();
-        if (hydrated) {
-          switchToViewport(nextVp, true);
-        } else {
-          setViewport(nextVp);
-        }
+        setViewport(old => old.width === nextVp.width && old.height === nextVp.height ? old : nextVp);
         requestAnimationFrame(syncHitRegions);
       }, 150);
     };
@@ -419,8 +358,16 @@ export default function App() {
     window.addEventListener("resize", scheduleViewportCheck);
     const unlistenPromise = onWorkareaChanged(scheduleViewportCheck);
 
-    const observer = new MutationObserver(() => {
-      requestAnimationFrame(syncHitRegions);
+    let frame = 0;
+    // Ignore text nodes, telemetry values and file list contents.
+    const affectsRegion = (node: Node) => node instanceof Element &&
+      (node.matches('[data-hit-region="true"], .panel-glass') || node.querySelector('[data-hit-region="true"], .panel-glass'));
+    const observer = new MutationObserver(records => {
+      if (frame) return;
+      if (records.some(r => Array.from(r.addedNodes).some(affectsRegion) ||
+          Array.from(r.removedNodes).some(affectsRegion) || (r.target as Element).classList?.contains("search-dropdown"))) {
+        frame = requestAnimationFrame(() => { frame = 0; syncHitRegions(); });
+      }
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
@@ -429,126 +376,47 @@ export default function App() {
       window.removeEventListener("resize", scheduleViewportCheck);
       unlistenPromise.then((u) => u());
       observer.disconnect();
+      cancelAnimationFrame(frame);
     };
-  }, [hydrated, switchToViewport, syncHitRegions]);
+  }, [syncHitRegions]);
 
   // Initial Hydration + Subscriptions
   useEffect(() => {
     let mounted = true;
 
     (async () => {
-      const curVp = readViewport();
-      const curKey = getViewportKey(curVp.width, curVp.height);
-      activeKeyRef.current = curKey;
-      setViewport(curVp);
-
-      const defaults = createInitialState(curVp.width, curVp.height);
-      const [saved, nativeVis, rbInfo, savedWallpaper, autoStart] = await Promise.all([
-        loadLayoutState(),
-        getNativeIconsVisible(),
-        getRecycleBinInfo(),
-        loadWallpaperMedia(),
-        getAutoStart(),
+      const [saved, nativeVis, savedWallpaper, autoStart] = await Promise.all([
+        loadLayoutState(), getNativeIconsVisible(), loadWallpaperMedia(), getAutoStart(),
       ]);
       if (!mounted) return;
-      setRecycleInfo(rbInfo);
+      const merged = hydrateWorkspace(saved, screenViewport(home));
+      needsInitialSave.current = !saved;
+      lastShared.current = isHome ? (saved ?? merged) : merged;
+      saveNow.current = isHome && (!saved || saved.version < 3);
+      setState(merged);
+      setViewport(readViewport());
       setAutoStartEnabled(autoStart);
-      if (savedWallpaper) {
-        setWallpaperMedia(savedWallpaper);
+      setWallpaperMedia(savedWallpaper);
+      setNativeVisible(nativeVis);
+      if (isHome && merged.settings.hideNativeIcons && nativeVis) {
+        await setNativeIconsVisible(false).catch(() => {});
       }
-
-      if (saved && saved.fences && saved.settings) {
-        const mergedSettings: AppSettings = {
-          ...defaults.settings,
-          ...saved.settings,
-        };
-        const rawWidgetPos = saved.widgetPos ?? defaults.widgetPos;
-        const rawShredderPos = saved.shredderPos ?? defaults.shredderPos;
-        const rawWeatherPos = saved.weatherPos ?? defaults.weatherPos;
-
-        // Reconstruct original source viewport if loading a legacy v1 state.json (e.g., saved on 2560x1392)
-        const origVp =
-          saved.layoutViewport ??
-          inferSourceViewport(saved.fences, rawWidgetPos, rawShredderPos, curVp.width, curVp.height);
-        const origKey = getViewportKey(origVp.width, origVp.height);
-
-        const profiles: Record<string, ResolutionLayoutProfile> = {
-          ...(saved.resolutionLayouts ?? {}),
-        };
-        if (!profiles[origKey]) {
-          profiles[origKey] = {
-            viewport: origVp,
-            fences: saved.fences,
-            widgetPos: rawWidgetPos,
-            shredderPos: rawShredderPos,
-            weatherPos: rawWeatherPos,
-          };
-        }
-
-        // Choose or smartly adapt profile for the CURRENT screen resolution!
-        let activeProfile: ResolutionLayoutProfile;
-        if (profiles[curKey]) {
-          activeProfile = adaptLayoutToViewport(
-            profiles[curKey],
-            curVp.width,
-            curVp.height,
-            mergedSettings.snapToGrid,
-            mergedSettings.shredderSkin
-          );
-        } else {
-          activeProfile = adaptLayoutToViewport(
-            profiles[origKey],
-            curVp.width,
-            curVp.height,
-            mergedSettings.snapToGrid,
-            mergedSettings.shredderSkin
-          );
-        }
-        profiles[curKey] = activeProfile;
-
-        const merged: PersistedState = {
-          ...defaults,
-          ...saved,
-          version: 2,
-          layoutViewport: curVp,
-          fences: activeProfile.fences,
-          widgetPos: activeProfile.widgetPos,
-          shredderPos: activeProfile.shredderPos,
-          weatherPos: activeProfile.weatherPos ?? defaults.weatherPos,
-          resolutionLayouts: profiles,
-          settings: mergedSettings,
-        };
-        setState(merged);
-
-        if (mergedSettings.hideNativeIcons && nativeVis) {
-          const vis = await setNativeIconsVisible(false).catch(() => nativeVis);
-          setNativeVisible(vis);
-        } else {
-          setNativeVisible(nativeVis);
-        }
-      } else {
-        if (defaults.settings.hideNativeIcons && nativeVis) {
-          const vis = await setNativeIconsVisible(false).catch(() => nativeVis);
-          setNativeVisible(vis);
-        } else {
-          setNativeVisible(nativeVis);
-        }
-      }
-      setHydrated(true);
-      await refreshItems();
+      if (mounted) setHydrated(true);
     })();
 
     const unsubs: Array<() => void> = [];
-    onDesktopChanged(() => {
-      refreshItems();
-      refreshRecycleBin();
-    }).then((u) => unsubs.push(u));
-
-    onSystemStats((s) => setStats(s)).then((u) => unsubs.push(u));
+    const subscribe = (stop: () => void) => mounted ? unsubs.push(stop) : stop();
+    onAutoStartChanged(setAutoStartEnabled).then(subscribe);
+    onShredVisual(setShredTrigger).then(subscribe);
+    onWallpaperChanged(setWallpaperMedia).then(subscribe);
+    onSharedChanges((changes) => {
+      lastShared.current = mergeChanges(lastShared.current, changes);
+      setState(prev => mergeChanges(prev, changes));
+    }).then(subscribe);
 
     onOsFileDrag((payload) => {
       setOsDrag(payload.kind === "leave" ? null : payload);
-    }).then((u) => unsubs.push(u));
+    }).then(subscribe);
 
     onNativeIconsChanged((vis) => {
       setNativeVisible(vis);
@@ -556,57 +424,81 @@ export default function App() {
         ...prev,
         settings: { ...prev.settings, hideNativeIcons: !vis },
       }));
-    }).then((u) => unsubs.push(u));
+    }).then(subscribe);
 
     onTrayAction((action) => {
-      if (action === "open-settings") setSettingsOpen(true);
+      if (action === "open-settings") setSettingsTab("general");
+      if (action === "open-memory") setSettingsTab("memory");
       if (action === "toggle-fences") setFencesHidden((h) => !h);
       if (action === "organize") {
         setState((prev) => ({ ...prev, itemOverrides: {} }));
         showToast("已按文件类型一键整理桌面");
       }
-    }).then((u) => unsubs.push(u));
-
-    const rbTimer = window.setInterval(() => {
-      refreshRecycleBin();
-    }, 15000);
+    }).then(subscribe);
 
     return () => {
       mounted = false;
-      window.clearInterval(rbTimer);
       unsubs.forEach((u) => u());
     };
-  }, [refreshItems, refreshRecycleBin, showToast]);
+    // Hydrate once per webview. Later topology changes only affect projection.
+  }, [showToast]);
 
-  // Run one static overlap self-heal pass right after initial DOM paint so pre-existing overlaps separate cleanly
   useEffect(() => {
-    if (!hydrated || !state.settings.preventOverlap) return;
-    const raf = requestAnimationFrame(() => {
-      const vp = readViewport();
-      setState((prev) => applyStaticHealToState(prev, vp, null));
-    });
-    return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated]);
+    if (fencesHidden || workspace.owner(state.shredderPos) !== screen) setShredTrigger(null);
+  }, [fencesHidden, state.shredderPos, screen, workspace]);
 
-  // Fetch live IP weather on startup & auto-refresh every 20 minutes
+  const needsFiles = hydrated && ((!fencesHidden && local.fences.length > 0) || searching);
   useEffect(() => {
-    if (!hydrated || !state.settings.showWeatherWidget) return;
+    if (!needsFiles) {
+      setItems(prev => prev.length ? [] : prev);
+      return;
+    }
+    refreshItems(false);
+    const subscription = onDesktopChanged(() => refreshItems(false));
+    return () => { subscription.then(stop => stop()); };
+  }, [needsFiles, refreshItems]);
+
+  useEffect(() => {
+    if (!hydrated || fencesHidden || !local.showShredder) return;
+    refreshRecycleBin();
+    const subscription = onDesktopChanged(refreshRecycleBin);
+    const timer = window.setInterval(refreshRecycleBin, 15000);
+    return () => {
+      window.clearInterval(timer);
+      subscription.then(stop => stop());
+    };
+  }, [hydrated, local.showShredder, fencesHidden, refreshRecycleBin]);
+
+  useEffect(() => {
+    if (!hydrated || !local.showWeatherWidget || fencesHidden) return;
     refreshWeather(state.settings.weatherCity, true);
-    const timer = window.setInterval(() => {
-      refreshWeather(state.settings.weatherCity, true);
-    }, 20 * 60 * 1000);
+    const timer = window.setInterval(() => refreshWeather(state.settings.weatherCity, true), 20 * 60 * 1000);
     return () => window.clearInterval(timer);
-  }, [hydrated, state.settings.showWeatherWidget, state.settings.weatherCity, refreshWeather]);
+  }, [hydrated, local.showWeatherWidget, fencesHidden, state.settings.weatherCity, refreshWeather]);
 
-  // Persist state on change (debounced)
-  useEffect(() => {
+  const persist = useCallback(async () => {
     if (!hydrated) return;
-    const t = window.setTimeout(() => {
-      saveLayoutState(state).catch(() => {});
-    }, 320);
-    return () => window.clearTimeout(t);
+    const previous = lastShared.current;
+    const changes = workspaceChanges(previous, state);
+    if (!saveNow.current && !Object.keys(changes).length) return;
+    saveNow.current = false;
+    lastShared.current = state;
+    try {
+      await saveLayoutState(state, changes, needsInitialSave.current);
+      needsInitialSave.current = false;
+    } catch (err) {
+      if (lastShared.current === state) lastShared.current = previous;
+      throw err;
+    }
   }, [state, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || widgetDragLock) return;
+    const save = () => persist().catch(e => showToast("保存桌面布局失败：" + String(e)));
+    if (saveNow.current) { void save(); return; }
+    const t = window.setTimeout(save, 180);
+    return () => window.clearTimeout(t);
+  }, [persist, hydrated, widgetDragLock, showToast]);
 
   // Disable WebView2 default browser context menu ("返回/刷新/另存为/打印/更多工具") across all app UI areas
   useEffect(() => {
@@ -623,11 +515,10 @@ export default function App() {
 
   // Apply CSS Theme & Fluent Tokens
   useEffect(() => {
-    const { theme, accent, opacity, blur, radius } = state.settings;
+    const { theme, accent, opacity, radius } = state.settings;
     document.documentElement.setAttribute("data-theme", theme);
     document.documentElement.style.setProperty("--accent", accent);
     document.documentElement.style.setProperty("--box-opacity", (opacity / 100).toFixed(2));
-    document.documentElement.style.setProperty("--box-blur", `${blur}px`);
     document.documentElement.style.setProperty("--box-radius", `${radius}px`);
   }, [state.settings]);
 
@@ -644,7 +535,7 @@ export default function App() {
       setState((prev) => {
         const nextSettings: AppSettings = { ...prev.settings, ...patch };
         let nextShredderPos = prev.shredderPos;
-        if (patch.shredderSkin && patch.shredderSkin !== prev.settings.shredderSkin) {
+        if (patch.shredderSkin && patch.shredderSkin !== prev.settings.shredderSkin && workspace.owner(prev.shredderPos) === screen) {
           const nextDim = resolveWidgetSize(
             "shredder",
             { ...prev.shredderPos, width: undefined, height: undefined },
@@ -690,7 +581,7 @@ export default function App() {
         showToast(`碎纸机皮肤已切换为「${SHREDDER_SKIN_META[patch.shredderSkin].label}」`);
       }
     },
-    [applyStaticHealToState, showToast]
+    [applyStaticHealToState, showToast, workspace, screen]
   );
 
   const updateFence = useCallback(
@@ -701,7 +592,6 @@ export default function App() {
         const current = prev.fences.find((f) => f.id === id);
         if (!current) return prev;
 
-        const isMoving = patch.x !== undefined || patch.y !== undefined;
         const isResizing = patch.width !== undefined || patch.height !== undefined;
         const isExpanding = patch.collapsed === false && current.collapsed === true;
 
@@ -713,50 +603,15 @@ export default function App() {
           if (clamped.height !== undefined) {
             clamped.height = Math.max(fenceBounds.minH, Math.min(fenceBounds.maxH, clamped.height));
           }
-          return withSyncedCurrentProfile(
-            {
-              ...prev,
-              fences: prev.fences.map((f) => (f.id === id ? { ...f, ...clamped } : f)),
-            },
-            vp
-          );
+          return {
+            ...prev,
+            fences: prev.fences.map((f) => (f.id === id ? { ...f, ...clamped } : f)),
+          };
         }
 
-        const obstacles = collectPanelRects({
-          fences: prev.fences,
-          widgetPos: prev.widgetPos,
-          shredderPos: prev.shredderPos,
-          weatherPos: prev.weatherPos,
-          showSystemWidget: prev.settings.showSystemWidget,
-          showShredder: prev.settings.showShredder,
-          showWeatherWidget: prev.settings.showWeatherWidget,
-          showQuickPill: prev.settings.showQuickPill,
-          shredderSkin: prev.settings.shredderSkin,
-          viewportW: vp.width,
-          viewportH: vp.height,
-        });
+        const finalPatch = { ...patch };
 
-        let finalPatch = { ...patch };
-
-        if (isMoving) {
-          const solved = solveMagneticMove({
-            activeId: id,
-            curX: current.x,
-            curY: current.y,
-            desiredX: patch.x ?? current.x,
-            desiredY: patch.y ?? current.y,
-            width: patch.width ?? current.width,
-            height: (patch.collapsed ?? current.collapsed) ? 36 : patch.height ?? current.height,
-            obstacles,
-            viewportW: vp.width,
-            viewportH: vp.height,
-          });
-          finalPatch.x = solved.x;
-          finalPatch.y = solved.y;
-          if (solved.blockedByIds.length > 0) {
-            flashRepelled([...solved.blockedByIds, id]);
-          }
-        } else if (isResizing) {
+        if (isResizing) {
           const solved = solveMagneticResize({
             activeId: id,
             x: current.x,
@@ -765,7 +620,7 @@ export default function App() {
             curH: current.height,
             desiredW: patch.width ?? current.width,
             desiredH: patch.height ?? current.height,
-            obstacles,
+            obstacles: collectPanelRects(panelsOn(prev, workspace, screen, vp)),
             viewportW: vp.width,
             viewportH: vp.height,
             minW: fenceBounds.minW,
@@ -788,10 +643,10 @@ export default function App() {
         if (isExpanding) {
           return applyStaticHealToState(nextState, vp, id);
         }
-        return withSyncedCurrentProfile(nextState, vp);
+        return nextState;
       });
     },
-    [applyStaticHealToState, flashRepelled]
+    [applyStaticHealToState, flashRepelled, workspace, screen]
   );
 
   const updateFloatingWidget = useCallback(
@@ -823,7 +678,6 @@ export default function App() {
         const bounds = getWidgetBounds(kind, vp.width, vp.height, skin);
 
         const isExpanding = !nextPos.collapsed && curPos.collapsed;
-        const isMoving = nextPos.x !== curPos.x || nextPos.y !== curPos.y;
         const isResizing =
           nextPos.width !== curPos.width || nextPos.height !== curPos.height;
 
@@ -833,22 +687,8 @@ export default function App() {
             width: desiredDim.width,
             height: desiredDim.height,
           };
-          return withSyncedCurrentProfile(applyKindPos(prev, clampedPos), vp);
+          return applyKindPos(prev, clampedPos);
         }
-
-        const obstacles = collectPanelRects({
-          fences: prev.fences,
-          widgetPos: prev.widgetPos,
-          shredderPos: prev.shredderPos,
-          weatherPos: prev.weatherPos,
-          showSystemWidget: prev.settings.showSystemWidget,
-          showShredder: prev.settings.showShredder,
-          showWeatherWidget: prev.settings.showWeatherWidget,
-          showQuickPill: prev.settings.showQuickPill,
-          shredderSkin: skin,
-          viewportW: vp.width,
-          viewportH: vp.height,
-        });
 
         let finalPos: WidgetBoxLayout = {
           ...nextPos,
@@ -856,25 +696,7 @@ export default function App() {
           height: desiredDim.height,
         };
 
-        if (isMoving) {
-          const myH = nextPos.collapsed ? 36 : curDim.height;
-          const solved = solveMagneticMove({
-            activeId: panelId,
-            curX: curPos.x,
-            curY: curPos.y,
-            desiredX: nextPos.x,
-            desiredY: nextPos.y,
-            width: curDim.width,
-            height: myH,
-            obstacles,
-            viewportW: vp.width,
-            viewportH: vp.height,
-          });
-          finalPos = { ...finalPos, x: solved.x, y: solved.y };
-          if (solved.blockedByIds.length > 0) {
-            flashRepelled([...solved.blockedByIds, panelId]);
-          }
-        } else if (isResizing) {
+        if (isResizing) {
           const solved = solveMagneticResize({
             activeId: panelId,
             x: curPos.x,
@@ -883,7 +705,7 @@ export default function App() {
             curH: curDim.height,
             desiredW: desiredDim.width,
             desiredH: desiredDim.height,
-            obstacles,
+            obstacles: collectPanelRects(panelsOn(prev, workspace, screen, vp)),
             viewportW: vp.width,
             viewportH: vp.height,
             minW: bounds.minW,
@@ -902,10 +724,10 @@ export default function App() {
         if (isExpanding) {
           return applyStaticHealToState(nextState, vp, panelId);
         }
-        return withSyncedCurrentProfile(nextState, vp);
+        return nextState;
       });
     },
-    [applyStaticHealToState, flashRepelled]
+    [applyStaticHealToState, flashRepelled, workspace, screen]
   );
 
   const handleToggleNativeIcons = useCallback(
@@ -968,12 +790,15 @@ export default function App() {
         shredderPos: { ...prev.shredderPos, collapsed: false },
       }));
 
-      setShredTrigger({
+      const visual = {
         id: Date.now(),
         name: item.name,
         ext: item.ext,
         iconDataUrl: item.iconDataUrl,
-      });
+      };
+      const target = workspace.owner(state.shredderPos);
+      if (target === screen) setShredTrigger(visual);
+      else void sendShredVisual(target.label!, visual);
 
       try {
         const nextInfo = await shredPathsToTrash([item.path]);
@@ -984,7 +809,7 @@ export default function App() {
         showToast(`粉碎失败: ${String(err)}`);
       }
     },
-    [refreshItems, showToast]
+    [refreshItems, showToast, workspace, screen, state.shredderPos]
   );
 
   const handleCopyItem = useCallback(
@@ -1334,6 +1159,7 @@ export default function App() {
     const newW = Math.min(320, Math.max(220, Math.floor(vp.width * 0.25)));
     const newH = Math.min(240, Math.max(160, Math.floor(vp.height * 0.28)));
     const newFence: FenceConfig = {
+      displayId: isHome ? undefined : screen.id,
       id: `fence-custom-${Date.now()}`,
       title: `自定义分区 ${idx}`,
       icon: "custom",
@@ -1351,7 +1177,7 @@ export default function App() {
       applyStaticHealToState({ ...prev, fences: [...prev.fences, newFence] }, vp, newFence.id)
     );
     showToast(`已新建「${newFence.title}」，可将图标拖入其中`);
-  }, [applyStaticHealToState, state.fences.length, state.settings.accent, showToast]);
+  }, [applyStaticHealToState, state.fences.length, state.settings.accent, showToast, isHome, screen]);
 
   const handleAutoOrganize = useCallback(() => {
     setState((prev) => ({
@@ -1364,54 +1190,19 @@ export default function App() {
 
   const handleAdaptToCurrentScreen = useCallback(() => {
     const vp = readViewport();
-    setState((prev) => {
-      const srcVp = prev.layoutViewport ?? vp;
-      const adapted = adaptLayoutToViewport(
-        {
-          viewport: srcVp,
-          fences: prev.fences,
-          widgetPos: prev.widgetPos,
-          shredderPos: prev.shredderPos,
-          weatherPos: prev.weatherPos,
-        },
-        vp.width,
-        vp.height,
-        prev.settings.snapToGrid,
-        prev.settings.shredderSkin
-      );
-      return applyStaticHealToState(
-        {
-          ...prev,
-          fences: adapted.fences,
-          widgetPos: adapted.widgetPos,
-          shredderPos: adapted.shredderPos,
-          weatherPos: adapted.weatherPos ?? prev.weatherPos,
-        },
-        vp,
-        null
-      );
-    });
-    showToast(`已重新适配当前屏幕 (${vp.width}×${vp.height})`);
-  }, [applyStaticHealToState, showToast]);
+    setState(prev => applyStaticHealToState(isHome ? adaptHome(prev, vp, true) : prev, vp));
+    showToast("已适配当前屏幕");
+  }, [applyStaticHealToState, isHome, showToast]);
 
   const handleResetLayout = useCallback(() => {
-    const vp = readViewport();
+    const vp = screenViewport(home);
     const fresh = createInitialState(vp.width, vp.height);
-    setState((prev) =>
-      withSyncedCurrentProfile(
-        {
-          ...prev,
-          fences: createDefaultFences(vp.width, vp.height),
-          widgetPos: fresh.widgetPos,
-          shredderPos: fresh.shredderPos,
-          weatherPos: fresh.weatherPos,
-          itemOverrides: {},
-        },
-        vp
-      )
-    );
-    showToast("已重置为当前屏幕的标准 Fluent 2 布局");
-  }, [showToast]);
+    setState(prev => ({
+      ...prev, fences: fresh.fences, widgetPos: fresh.widgetPos,
+      shredderPos: fresh.shredderPos, weatherPos: fresh.weatherPos, itemOverrides: {},
+    }));
+    showToast("已将默认分区和组件放回主显示屏");
+  }, [home, showToast]);
 
   const handleItemContextMenu = useCallback(
     (e: React.MouseEvent, item: DesktopItem) => {
@@ -1521,16 +1312,10 @@ export default function App() {
                 showToast("至少保留一个桌面分区");
                 return;
               }
-              const vp = readViewport();
-              setState((prev) =>
-                withSyncedCurrentProfile(
-                  {
-                    ...prev,
-                    fences: prev.fences.filter((f) => f.id !== fence.id),
-                  },
-                  vp
-                )
-              );
+              setState(prev => ({
+                ...prev,
+                fences: prev.fences.filter(f => f.id !== fence.id),
+              }));
               showToast(`已移除分区「${fence.title}」，图标已自动归入其他分区`);
             },
           },
@@ -1567,7 +1352,9 @@ export default function App() {
     }
   }, [showToast, updateSettings]);
 
-  const savedResCount = Object.keys(state.resolutionLayouts ?? {}).length || 1;
+  if (!hydrated) return null;
+
+  const savedResCount = new Set([...Object.keys(state.resolutionLayouts ?? {}), getViewportKey(screenViewport(home).width, screenViewport(home).height)]).size;
 
   return (
     <div
@@ -1577,6 +1364,7 @@ export default function App() {
         setCtxMenu(null);
       }}
     >
+      <div className="panel-preview" ref={preview} hidden />
       {state.settings.previewWallpaper &&
         (wallpaperMedia?.kind === "video" ? (
           <video
@@ -1585,7 +1373,7 @@ export default function App() {
             className="custom-wallpaper-media"
             autoPlay
             loop
-            muted={state.settings.wallpaperMuted ?? true}
+            muted={!isHome || (state.settings.wallpaperMuted ?? true)}
             playsInline
             onError={() => showToast("视频播放失败，请选用 H.264 MP4 / WebM 常见格式视频")}
           />
@@ -1604,18 +1392,19 @@ export default function App() {
           onOpenItem={handleOpenItem}
           onAutoOrganize={handleAutoOrganize}
           onCreateFence={handleCreateFence}
-          onToggleHidden={() => setFencesHidden((h) => !h)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onSearchChange={setSearching}
+          onToggleHidden={() => isTauri() ? toggleFences() : setFencesHidden(true)}
+          onOpenSettings={() => setSettingsTab("general")}
           onRefresh={() => {
-            refreshItems();
-            refreshRecycleBin();
+            if (isTauri()) refreshDesktop();
+            else refreshItems();
             showToast("已刷新桌面文件与回收站状态");
           }}
         />
       )}
 
       <div className={`fences-layer ${fencesHidden ? "hidden-mode" : ""}`}>
-        {state.fences.map((fence) => (
+        {!fencesHidden && local.fences.map((fence) => (
           <DesktopFence
             key={fence.id}
             fence={fence}
@@ -1634,23 +1423,25 @@ export default function App() {
             onOpenItem={handleOpenItem}
             onUpdateFence={updateFence}
             onStartIconDrag={handleStartIconDrag}
+            onStartPanelDrag={startPanelDrag}
             onDragLockChange={setWidgetDragLock}
             onItemContextMenu={handleItemContextMenu}
             onFenceContextMenu={handleFenceContextMenu}
           />
         ))}
 
-        {state.settings.showSystemWidget && (
+        {!fencesHidden && local.showSystemWidget && (
           <SystemWidgetFence
-            pos={state.widgetPos}
+            onOpenMemory={() => setSettingsTab("memory")}
+            pos={local.widgetPos}
             width={sysSize.width}
             height={sysSize.height}
             compact={compact}
             snapToGrid={state.settings.snapToGrid}
             repelled={repelledIds.includes(SYSTEM_WIDGET_ID)}
-            stats={stats}
             todos={state.todos}
             onChangePos={(widgetPos) => updateFloatingWidget("system", widgetPos)}
+            onStartPanelDrag={startPanelDrag}
             onDragLockChange={setWidgetDragLock}
             onToggleTodo={(id) =>
               setState((prev) => ({
@@ -1673,49 +1464,54 @@ export default function App() {
           />
         )}
 
-        {state.settings.showShredder && (
-          <ShredderWidget
-            pos={state.shredderPos}
-            width={shredSize.width}
-            height={shredSize.height}
-            compact={compact}
-            snapToGrid={state.settings.snapToGrid}
-            skin={state.settings.shredderSkin}
-            repelled={repelledIds.includes(SHREDDER_WIDGET_ID)}
-            soundEnabled={state.settings.shredderSound}
-            recycleInfo={recycleInfo}
-            osDrag={osDrag}
-            pointerHover={activeIconDrag?.targetType === "shredder"}
-            shredTrigger={shredTrigger}
-            onChangePos={(shredderPos) => updateFloatingWidget("shredder", shredderPos)}
-            onChangeSkin={(shredderSkin) => updateSettings({ shredderSkin })}
-            onDragLockChange={setWidgetDragLock}
-            onToggleSound={() => updateSettings({ shredderSound: !state.settings.shredderSound })}
-            onShredExternalPaths={handleShredExternalPaths}
-            onEmptyRecycleBin={handleEmptyRecycleBin}
-            onOpenRecycleBin={() => openRecycleBin().catch((err) => showToast(String(err)))}
-          />
+        {!fencesHidden && local.showShredder && (
+          <React.Suspense fallback={null}>
+            <ShredderWidget
+              pos={local.shredderPos}
+              width={shredSize.width}
+              height={shredSize.height}
+              compact={compact}
+              snapToGrid={state.settings.snapToGrid}
+              skin={state.settings.shredderSkin}
+              repelled={repelledIds.includes(SHREDDER_WIDGET_ID)}
+              soundEnabled={state.settings.shredderSound}
+              recycleInfo={recycleInfo}
+              osDrag={osDrag}
+              pointerHover={activeIconDrag?.targetType === "shredder"}
+              shredTrigger={shredTrigger}
+              onChangePos={(shredderPos) => updateFloatingWidget("shredder", shredderPos)}
+              onChangeSkin={(shredderSkin) => updateSettings({ shredderSkin })}
+              onStartPanelDrag={startPanelDrag}
+              onDragLockChange={setWidgetDragLock}
+              onToggleSound={() => updateSettings({ shredderSound: !state.settings.shredderSound })}
+              onShredExternalPaths={handleShredExternalPaths}
+              onEmptyRecycleBin={handleEmptyRecycleBin}
+              onOpenRecycleBin={() => openRecycleBin().catch((err) => showToast(String(err)))}
+            />
+          </React.Suspense>
         )}
 
-        {state.settings.showWeatherWidget && (
-          <WeatherDioramaWidget
-            pos={state.weatherPos}
-            width={weatherSize.width}
-            height={weatherSize.height}
-            compact={compact}
-            snapToGrid={state.settings.snapToGrid}
-            repelled={repelledIds.includes(WEATHER_WIDGET_ID)}
-            weather={weather}
-            loading={weatherLoading}
-            error={weatherError}
-            onChangePos={(weatherPos) => updateFloatingWidget("weather", weatherPos)}
-            onDragLockChange={setWidgetDragLock}
-            onRefresh={() => refreshWeather(state.settings.weatherCity, false)}
-            onChangeCity={(city) => {
-              updateSettings({ weatherCity: city });
-              refreshWeather(city, false);
-            }}
-          />
+        {!fencesHidden && local.showWeatherWidget && (
+          <React.Suspense fallback={null}>
+            <WeatherDioramaWidget
+              pos={local.weatherPos}
+              width={weatherSize.width}
+              height={weatherSize.height}
+              compact={compact}
+              snapToGrid={state.settings.snapToGrid}
+              repelled={repelledIds.includes(WEATHER_WIDGET_ID)}
+              weather={weather}
+              loading={weatherLoading}
+              error={weatherError}
+              onChangePos={(weatherPos) => updateFloatingWidget("weather", weatherPos)}
+              onStartPanelDrag={startPanelDrag}
+              onDragLockChange={setWidgetDragLock}
+              onRefresh={() => refreshWeather(state.settings.weatherCity, false)}
+              onChangeCity={(city) => {
+                updateSettings({ weatherCity: city });
+              }}
+            />
+          </React.Suspense>
         )}
       </div>
 
@@ -1725,7 +1521,8 @@ export default function App() {
           className="restore-pill"
           onClick={(e) => {
             e.stopPropagation();
-            setFencesHidden(false);
+            if (isTauri()) toggleFences();
+            else setFencesHidden(false);
           }}
         >
           <Eye size={13} />
@@ -1755,7 +1552,15 @@ export default function App() {
       )}
 
       <ControlCenter
-        open={settingsOpen}
+        tab={settingsTab}
+        setTab={setSettingsTab}
+        displays={displays}
+        onApplyDisplays={async (ids) => {
+          await persist();
+          const status = await setDisplays(ids);
+          setStatus(status);
+          showToast(`已应用到 ${ids.length} 块屏幕`);
+        }}
         settings={state.settings}
         snapshots={state.snapshots}
         nativeIconsVisible={nativeIconsVisible}
@@ -1767,7 +1572,7 @@ export default function App() {
         onPickWallpaperMedia={handlePickWallpaperMedia}
         onResetWallpaper={handleResetDefaultWallpaper}
         onClose={() => {
-          setSettingsOpen(false);
+          setSettingsTab(null);
           setDesktopLayer(false).catch(() => {});
         }}
         onUpdateSettings={updateSettings}
@@ -1795,17 +1600,11 @@ export default function App() {
         onRestoreSnapshot={(id) => {
           const snap = state.snapshots.find((s) => s.id === id);
           if (!snap) return;
-          const vp = readViewport();
-          setState((prev) =>
-            withSyncedCurrentProfile(
-              {
-                ...prev,
-                fences: snap.fences,
-                itemOverrides: snap.itemOverrides,
-              },
-              vp
-            )
-          );
+          setState(prev => ({
+            ...prev,
+            fences: snap.fences,
+            itemOverrides: snap.itemOverrides,
+          }));
           showToast(`已恢复布局快照「${snap.name}」`);
         }}
         onDeleteSnapshot={(id) =>

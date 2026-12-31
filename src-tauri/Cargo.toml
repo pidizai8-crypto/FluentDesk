@@ -1,6 +1,6 @@
 [package]
 name = "fluentdesk"
-version = "1.0.0"
+version = "1.1.0"
 description = "FluentDesk · Windows 11 Fluent Design 2 桌面图标整理与美化工具"
 authors = ["FluentDesk"]
 edition = "2021"
@@ -36,6 +36,12 @@ windows = { version = "0.58", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_Security",
+    "Win32_Media_Audio",
 ] }
 
 [profile.release]

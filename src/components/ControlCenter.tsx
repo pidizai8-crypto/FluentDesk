@@ -5,6 +5,7 @@ import {
   ImagePlus,
   Layers,
   LayoutGrid,
+  MemoryStick,
   Palette,
   Power,
   RotateCcw,
@@ -14,10 +15,17 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import type { AppSettings, LayoutSnapshot, ShredderSkin, WallpaperMediaInfo } from "../types";
+import type { AppSettings, DisplayStatus, LayoutSnapshot, ShredderSkin, WallpaperMediaInfo } from "../types";
+import { DisplayPicker } from "./DisplayPicker";
+
+const MemoryCleanup = React.lazy(() => import("./MemoryCleanup"));
+export type ControlTab = "general" | "memory" | "appearance" | "snapshots";
 
 interface ControlCenterProps {
-  open: boolean;
+  tab: ControlTab | null;
+  setTab: (tab: ControlTab) => void;
+  displays: DisplayStatus;
+  onApplyDisplays: (ids: string[]) => Promise<void>;
   settings: AppSettings;
   snapshots: LayoutSnapshot[];
   nativeIconsVisible: boolean;
@@ -51,7 +59,10 @@ const SHREDDER_SKINS: Array<{ id: ShredderSkin; label: string; dot: string }> = 
 ];
 
 export const ControlCenter: React.FC<ControlCenterProps> = ({
-  open,
+  tab,
+  setTab,
+  displays,
+  onApplyDisplays,
   settings,
   snapshots,
   nativeIconsVisible,
@@ -74,10 +85,9 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   onDeleteSnapshot,
   onQuitAndRestore,
 }) => {
-  const [tab, setTab] = useState<"general" | "appearance" | "snapshots">("general");
   const [snapName, setSnapName] = useState("");
 
-  if (!open) return null;
+  if (!tab) return null;
 
   const handleSaveSnap = () => {
     const label = snapName.trim() || `桌面快照 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
@@ -103,6 +113,10 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
             <Sliders size={15} />
             桌面接管与整理
           </button>
+          <button className={`cc-nav-btn ${tab === "memory" ? "active" : ""}`} onClick={() => setTab("memory")}>
+            <MemoryStick size={16} />
+            内存清理
+          </button>
           <button className={`cc-nav-btn ${tab === "appearance" ? "active" : ""}`} onClick={() => setTab("appearance")}>
             <Palette size={15} />
             毛玻璃与主题外观
@@ -124,6 +138,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
           <div className="cc-topbar">
             <strong style={{ fontSize: 14 }}>
               {tab === "general" && "桌面接管与智能整理"}
+              {tab === "memory" && "内存清理"}
               {tab === "appearance" && "Acrylic 毛玻璃与主题外观"}
               {tab === "snapshots" && "桌面布局快照管理"}
             </strong>
@@ -132,14 +147,24 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
             </button>
           </div>
 
-          <div className="cc-content">
+          <div className={tab === "memory" ? "cc-content memory-content" : "cc-content"} key={tab}>
+            {tab === "memory" && (
+              <React.Suspense fallback={<div role="status">正在读取内存状态…</div>}>
+                <MemoryCleanup />
+              </React.Suspense>
+            )}
             {tab === "general" && (
               <>
+                <DisplayPicker
+                  key={JSON.stringify(displays)}
+                  status={displays}
+                  onApply={onApplyDisplays}
+                />
                 <div className="setting-row">
                   <div>
                     <div className="setting-title">隐藏 Windows 原生桌面图标（推荐开启）</div>
                     <div className="setting-desc">
-                      隐藏系统底层凌乱图标，由 FluentDesk 透明分区统一展示；退出软件时会自动恢复，绝不移动你的真实文件。
+                      此开关影响所有屏幕，包括未选中的屏幕。退出 FluentDesk 后会恢复系统图标。
                     </div>
                   </div>
                   <button

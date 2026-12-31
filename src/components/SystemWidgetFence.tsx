@@ -1,35 +1,101 @@
-import React, { useRef, useState } from "react";
-import { Activity, Check, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
+import type { StartPanelDrag } from "../utils/panelDrag";
+import React, { useEffect, useRef, useState } from "react";
+import { Activity, Check, ChevronDown, ChevronRight, Eraser, Plus, Trash2 } from "lucide-react";
 import type { SystemStats, TodoItem, WidgetBoxLayout } from "../types";
 import { getWidgetBounds, snap } from "../utils/categorize";
+import { onSystemStats } from "../utils/api";
 import { SYSTEM_WIDGET_ID } from "../utils/repulsion";
 
 interface SystemWidgetFenceProps {
+  onOpenMemory: () => void;
   pos: WidgetBoxLayout;
   width: number;
   height: number;
   compact: boolean;
   snapToGrid: boolean;
   repelled?: boolean;
-  stats: SystemStats;
   todos: TodoItem[];
   onChangePos: (next: WidgetBoxLayout) => void;
+  onStartPanelDrag: StartPanelDrag;
   onDragLockChange: (locked: boolean) => void;
   onToggleTodo: (id: string) => void;
   onAddTodo: (text: string) => void;
   onDeleteTodo: (id: string) => void;
 }
 
+function Telemetry({ onOpenMemory }: { onOpenMemory: () => void }) {
+  const [stats, setStats] = useState<SystemStats | null>(null);
+  useEffect(() => {
+    const subscription = onSystemStats(setStats);
+    return () => { subscription.then(stop => stop()); };
+  }, []);
+  const ringCirc = 2 * Math.PI * 16;
+  const cpuOffset = ringCirc * (1 - (stats?.cpuPercent ?? 0) / 100);
+  const memOffset = ringCirc * (1 - (stats?.memPercent ?? 0) / 100);
+
+  return (
+    <div className="telemetry-grid">
+      <div className="gauge-card">
+        <svg className="gauge-svg" viewBox="0 0 40 40">
+          <circle cx="20" cy="20" r="16" fill="none" stroke="var(--stroke)" strokeWidth="4" />
+          <circle
+            cx="20"
+            cy="20"
+            r="16"
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth="4"
+            strokeDasharray={ringCirc}
+            strokeDashoffset={cpuOffset}
+            strokeLinecap="round"
+            style={{ transition: "stroke-dashoffset 0.5s ease" }}
+          />
+        </svg>
+        <div>
+          <div className="gauge-val">{stats ? stats.cpuPercent + "%" : "—"}</div>
+          <div className="gauge-lbl">CPU 占用</div>
+        </div>
+      </div>
+
+      <button type="button" className="gauge-card memory-gauge" onClick={onOpenMemory}
+        aria-label="内存清理" title="检测可清理的后台应用">
+        <svg className="gauge-svg" viewBox="0 0 40 40">
+          <circle cx="20" cy="20" r="16" fill="none" stroke="var(--stroke)" strokeWidth="4" />
+          <circle
+            cx="20"
+            cy="20"
+            r="16"
+            fill="none"
+            stroke="#a78bfa"
+            strokeWidth="4"
+            strokeDasharray={ringCirc}
+            strokeDashoffset={memOffset}
+            strokeLinecap="round"
+            style={{ transition: "stroke-dashoffset 0.5s ease" }}
+          />
+        </svg>
+        <span className="memory-details">
+          <span className="gauge-val">{stats ? stats.memPercent + "%" : "—"}
+            <span className="memory-link"><Eraser size={12} />清理</span>
+          </span>
+          <span className="gauge-lbl">{stats ? stats.memUsedGb + "/" + stats.memTotalGb + "G" : "内存"}</span>
+        </span>
+      </button>
+    </div>
+  );
+}
+
 export const SystemWidgetFence: React.FC<SystemWidgetFenceProps> = ({
+  onOpenMemory,
   pos,
   width,
   height,
   compact,
   snapToGrid,
   repelled,
-  stats,
   todos,
   onChangePos,
+  onStartPanelDrag,
   onDragLockChange,
   onToggleTodo,
   onAddTodo,
@@ -37,46 +103,7 @@ export const SystemWidgetFence: React.FC<SystemWidgetFenceProps> = ({
 }) => {
   const [dragging, setDragging] = useState(false);
   const [newTodo, setNewTodo] = useState("");
-  const dragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const resizeRef = useRef<{ sx: number; sy: number; ow: number; oh: number } | null>(null);
-
-  const ringCirc = 2 * Math.PI * 16;
-  const cpuOffset = ringCirc * (1 - stats.cpuPercent / 100);
-  const memOffset = ringCirc * (1 - stats.memPercent / 100);
-
-  const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setDragging(true);
-    onDragLockChange(true);
-    dragRef.current = { sx: e.clientX, sy: e.clientY, ox: pos.x, oy: pos.y };
-
-    const onMove = (ev: PointerEvent) => {
-      if (!dragRef.current) return;
-      const effH = pos.collapsed ? 36 : height;
-      const nx = Math.max(
-        10,
-        Math.min(window.innerWidth - width - 10, snap(dragRef.current.ox + ev.clientX - dragRef.current.sx, snapToGrid))
-      );
-      const ny = Math.max(
-        10,
-        Math.min(window.innerHeight - effH - 10, snap(dragRef.current.oy + ev.clientY - dragRef.current.sy, snapToGrid))
-      );
-      onChangePos({ ...pos, x: nx, y: ny });
-    };
-
-    const onUp = () => {
-      setDragging(false);
-      onDragLockChange(false);
-      dragRef.current = null;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
 
   const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pos.collapsed || e.button !== 0) return;
@@ -135,9 +162,10 @@ export const SystemWidgetFence: React.FC<SystemWidgetFenceProps> = ({
       onDoubleClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.stopPropagation()}
     >
+      <canvas className="panel-glass" aria-hidden="true" />
       <div
         className="fence-header"
-        onPointerDown={handleDragStart}
+        onPointerDown={(e) => onStartPanelDrag(e, SYSTEM_WIDGET_ID, setDragging)}
         onDoubleClick={() => onChangePos({ ...pos, collapsed: !pos.collapsed })}
       >
         <div className="fence-title-group">
@@ -157,53 +185,7 @@ export const SystemWidgetFence: React.FC<SystemWidgetFenceProps> = ({
 
       {!pos.collapsed && (
         <div className="fence-body">
-          <div className="telemetry-grid">
-            <div className="gauge-card">
-              <svg className="gauge-svg" viewBox="0 0 40 40">
-                <circle cx="20" cy="20" r="16" fill="none" stroke="var(--stroke)" strokeWidth="4" />
-                <circle
-                  cx="20"
-                  cy="20"
-                  r="16"
-                  fill="none"
-                  stroke="var(--accent)"
-                  strokeWidth="4"
-                  strokeDasharray={ringCirc}
-                  strokeDashoffset={cpuOffset}
-                  strokeLinecap="round"
-                  style={{ transition: "stroke-dashoffset 0.5s ease" }}
-                />
-              </svg>
-              <div>
-                <div className="gauge-val">{stats.cpuPercent}%</div>
-                <div className="gauge-lbl">CPU 占用</div>
-              </div>
-            </div>
-
-            <div className="gauge-card">
-              <svg className="gauge-svg" viewBox="0 0 40 40">
-                <circle cx="20" cy="20" r="16" fill="none" stroke="var(--stroke)" strokeWidth="4" />
-                <circle
-                  cx="20"
-                  cy="20"
-                  r="16"
-                  fill="none"
-                  stroke="#a78bfa"
-                  strokeWidth="4"
-                  strokeDasharray={ringCirc}
-                  strokeDashoffset={memOffset}
-                  strokeLinecap="round"
-                  style={{ transition: "stroke-dashoffset 0.5s ease" }}
-                />
-              </svg>
-              <div>
-                <div className="gauge-val">{stats.memPercent}%</div>
-                <div className="gauge-lbl">
-                  {stats.memUsedGb}/{stats.memTotalGb}G
-                </div>
-              </div>
-            </div>
-          </div>
+          <Telemetry onOpenMemory={onOpenMemory} />
 
           <div className="todo-list">
             {todos.map((t) => (

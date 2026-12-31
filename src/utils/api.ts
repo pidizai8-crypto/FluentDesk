@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
   DesktopItem,
+  DisplayStatus,
   HitRect,
   OsFileDragPayload,
   PersistedState,
   RecycleBinInfo,
+  SharedChanges,
+  ShredVisualTrigger,
   SystemStats,
   WallpaperMediaInfo,
   WeatherData,
@@ -25,9 +29,17 @@ const MOCK_ITEMS: DesktopItem[] = [
   { id: "mock-8", name: "安装包备份.zip", fileName: "安装包备份.zip", path: "C:\\Users\\User\\Desktop\\安装包备份.zip", ext: "zip", isDir: false, size: 18500000, modified: 1735060000, category: "archives", iconDataUrl: null, isPublic: false },
 ];
 
-export async function getDesktopItems(): Promise<DesktopItem[]> {
+export async function getDesktopItems(force = false): Promise<DesktopItem[]> {
   if (!isTauri()) return MOCK_ITEMS;
-  return invoke<DesktopItem[]>("get_desktop_items");
+  return invoke<DesktopItem[]>("get_desktop_items", { force });
+}
+
+export async function refreshDesktop(): Promise<void> {
+  if (isTauri()) await invoke("refresh_desktop");
+}
+
+export async function toggleFences(): Promise<void> {
+  if (isTauri()) await emit("tray-action", "toggle-fences");
 }
 
 export async function openItem(path: string): Promise<void> {
@@ -170,26 +182,71 @@ export async function resetWorkarea(): Promise<void> {
   await invoke("reset_workarea");
 }
 
+export const currentLabel = () => isTauri() ? getCurrentWebviewWindow().label : "main";
+
+export async function getDisplays(): Promise<DisplayStatus> {
+  if (!isTauri()) {
+    return { fallback: false, screens: [{
+      id: "preview", label: "main", primary: true, x: 0, y: 0,
+      width: window.screen.width, height: window.screen.height,
+      work: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
+      scalePercent: 100,
+    }] };
+  }
+  return invoke<DisplayStatus>("get_displays");
+}
+
+export function setDisplays(ids: string[]): Promise<DisplayStatus> {
+  return invoke<DisplayStatus>("set_displays", { ids });
+}
+
+export async function onDisplaysChanged(cb: (status: DisplayStatus) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<DisplayStatus>("displays-changed", (ev) => cb(ev.payload));
+}
+
 export async function loadLayoutState(): Promise<PersistedState | null> {
   try {
     if (!isTauri()) {
       const raw = localStorage.getItem("fluentdesk_state_v1");
       return raw ? (JSON.parse(raw) as PersistedState) : null;
     }
-    const raw = await invoke<string | null>("load_layout_state");
-    return raw ? (JSON.parse(raw) as PersistedState) : null;
+    return await invoke<PersistedState | null>("load_layout_state");
   } catch {
     return null;
   }
 }
 
-export async function saveLayoutState(state: PersistedState): Promise<void> {
-  const json = JSON.stringify(state, null, 2);
+export async function saveLayoutState(state: PersistedState, shared: SharedChanges, initial: boolean): Promise<void> {
   if (!isTauri()) {
-    localStorage.setItem("fluentdesk_state_v1", json);
+    localStorage.setItem("fluentdesk_state_v1", JSON.stringify(state));
     return;
   }
-  await invoke("save_layout_state", { json });
+  await invoke("save_layout_state", { layout: initial ? state : null, shared });
+}
+
+export async function sendShredVisual(label: string, visual: ShredVisualTrigger) {
+  if (isTauri()) await emitTo(label, "shred-visual", visual);
+}
+
+export async function onShredVisual(cb: (visual: ShredVisualTrigger) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return getCurrentWebviewWindow().listen<ShredVisualTrigger>("shred-visual", ev => cb(ev.payload));
+}
+
+export async function onSharedChanges(cb: (changes: SharedChanges) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return getCurrentWebviewWindow().listen<SharedChanges>("shared-state-changed", (ev) => cb(ev.payload));
+}
+
+export async function onWallpaperChanged(cb: (media: WallpaperMediaInfo | null) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<WallpaperMediaInfo | null>("wallpaper-changed", (ev) => cb(ev.payload));
+}
+
+export async function onAutoStartChanged(cb: (enabled: boolean) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<boolean>("auto-start-changed", (ev) => cb(ev.payload));
 }
 
 export async function loadWallpaperMedia(): Promise<WallpaperMediaInfo | null> {
@@ -228,7 +285,7 @@ export async function onSystemStats(cb: (stats: SystemStats) => void): Promise<U
 
 export async function onTrayAction(cb: (action: string) => void): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
-  return listen<string>("tray-action", (ev) => cb(ev.payload));
+  return getCurrentWebviewWindow().listen<string>("tray-action", (ev) => cb(ev.payload));
 }
 
 export async function onNativeIconsChanged(cb: (visible: boolean) => void): Promise<UnlistenFn> {
@@ -238,10 +295,10 @@ export async function onNativeIconsChanged(cb: (visible: boolean) => void): Prom
 
 export async function onOsFileDrag(cb: (payload: OsFileDragPayload) => void): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
-  return listen<OsFileDragPayload>("os-file-drag", (ev) => cb(ev.payload));
+  return getCurrentWebviewWindow().listen<OsFileDragPayload>("os-file-drag", (ev) => cb(ev.payload));
 }
 
 export async function onWorkareaChanged(cb: () => void): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
-  return listen("workarea-changed", () => cb());
+  return getCurrentWebviewWindow().listen("workarea-changed", () => cb());
 }

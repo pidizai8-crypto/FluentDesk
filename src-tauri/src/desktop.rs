@@ -1,10 +1,11 @@
+use crate::displays::WorkArea;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -46,173 +47,124 @@ struct InteractiveState {
     force_interactive: bool,
 }
 
-static INTERACTIVE_STATE: OnceLock<Mutex<InteractiveState>> = OnceLock::new();
+static INTERACTIVE_STATE: OnceLock<Mutex<HashMap<String, InteractiveState>>> = OnceLock::new();
+// Only the window temporarily raised from the tray may leave the desktop layer.
+static RAISED_HWND: AtomicIsize = AtomicIsize::new(0);
 
-fn interactive_state() -> &'static Mutex<InteractiveState> {
-    INTERACTIVE_STATE.get_or_init(|| Mutex::new(InteractiveState::default()))
+fn interactive_state() -> &'static Mutex<HashMap<String, InteractiveState>> {
+    INTERACTIVE_STATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn update_interactive_regions(rects: Vec<HitRect>, force_interactive: bool) {
-    if let Ok(mut guard) = interactive_state().lock() {
-        guard.rects = rects;
-        guard.force_interactive = force_interactive;
+pub fn update_interactive_regions(label: &str, rects: Vec<HitRect>, force_interactive: bool) {
+    interactive_state().lock().unwrap().insert(
+        label.to_owned(),
+        InteractiveState {
+            rects,
+            force_interactive,
+        },
+    );
+}
+
+pub fn forget_window(label: &str) {
+    interactive_state().lock().unwrap().remove(label);
+}
+
+#[cfg(windows)]
+fn set_click_through(hwnd: windows::Win32::Foundation::HWND, ignore: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+    // Keep WS_EX_LAYERED enabled to avoid tearing down the DWM surface on hover.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let base =
+            (ex | (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0) as isize) & !(WS_EX_APPWINDOW.0 as isize);
+        let bit = WS_EX_TRANSPARENT.0 as isize;
+        let next = if ignore { base | bit } else { base & !bit };
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
     }
 }
 
-/// Starts a lightweight 60Hz cursor hit-test loop so blank desktop areas pass clicks
-/// and right-clicks 100% natively through to Windows 11 Explorer (allowing native
-/// "New Folder / New Text Document / Personalize / Display Settings" context menus),
-/// while immediately re-enabling interaction whenever the cursor enters any FluentDesk
-/// fence, widget, search pill, or shredder.
+/// One cursor sample for all windows. Hit regions are in local physical pixels.
 pub fn start_click_through_controller(app: tauri::AppHandle) {
     #[cfg(windows)]
     std::thread::spawn(move || {
         use std::time::Duration;
-        use tauri::{Emitter, Manager};
+        use tauri::Manager;
         use windows::Win32::Foundation::{HWND, POINT, RECT};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetCursorPos, GetWindowRect, SetWindowPos, SystemParametersInfoW, SPI_GETWORKAREA,
-            SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        };
+        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
-        let mut currently_ignoring: Option<bool> = None;
-        let mut last_work_area: Option<(i32, i32, i32, i32)> = None;
+        let mut ignoring = HashMap::new();
         let mut tick: u32 = 0;
-
         loop {
             std::thread::sleep(Duration::from_millis(16));
             tick = tick.wrapping_add(1);
-
-            let Some(win) = app.get_webview_window("main") else {
-                continue;
-            };
-            let Ok(raw) = win.hwnd() else {
-                continue;
-            };
-            let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
-
             let mut pt = POINT::default();
-            let mut win_rect = RECT::default();
-            let ok = unsafe {
-                GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut win_rect).is_ok()
-            };
-            if !ok {
+            if unsafe { GetCursorPos(&mut pt) }.is_err() {
                 continue;
             }
-
-            // Every ~48ms, verify Win+D / Show Desktop immunity:
-            // keep FluentDesk unminimized, visible, and sandwiched strictly ABOVE Progman/WorkerW
-            // and BELOW all normal applications.
-            if tick % 3 == 0 && LOCK_TO_BOTTOM.load(Ordering::Relaxed) {
-                let needs_fix = unsafe { desktop_zorder_needs_fix(hwnd) };
-                if needs_fix {
-                    let raw_hwnd = hwnd.0 as isize;
-                    let _ = app.run_on_main_thread(move || {
-                        let h = HWND(raw_hwnd as *mut core::ffi::c_void);
-                        unsafe {
-                            enforce_above_desktop_zorder(h);
-                        }
+            let status = crate::displays::status(&app);
+            ignoring.retain(|label: &String, _| status.for_window(label).is_some());
+            for screen in status.active() {
+                let label = screen.label.as_ref().unwrap();
+                let hwnd = HWND(screen.hwnd as *mut _);
+                let area = screen.work;
+                let mut rect = RECT::default();
+                let resize = tick % 30 == 0
+                    && unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+                    && (rect.left != area.x
+                        || rect.top != area.y
+                        || rect.right - rect.left != area.width
+                        || rect.bottom - rect.top != area.height);
+                let anchor = tick % 12 == 0
+                    && RAISED_HWND.load(Ordering::Relaxed) != screen.hwnd
+                    && unsafe { desktop_zorder_needs_fix(hwnd) };
+                let x = pt.x - area.x;
+                let y = pt.y - area.y;
+                let ignore = interactive_state()
+                    .lock()
+                    .unwrap()
+                    .get(label)
+                    .is_some_and(|state| {
+                        !state.force_interactive
+                            && !state.rects.iter().any(|r| {
+                                x >= r.left - 6
+                                    && x <= r.right + 6
+                                    && y >= r.top - 6
+                                    && y <= r.bottom + 6
+                            })
                     });
+                let change = ignoring.get(label) != Some(&ignore);
+                if !change && !resize && !anchor {
+                    continue;
                 }
-            }
-
-            // Every ~480ms, verify the desktop window still exactly matches the current monitor work area
-            // (handles resolution switch, DPI scaling change, external monitor hotplug, taskbar auto-hide)
-            if tick % 30 == 0 {
-                let mut wa = RECT::default();
-                let wa_ok = unsafe {
-                    SystemParametersInfoW(
-                        SPI_GETWORKAREA,
-                        0,
-                        Some(&mut wa as *mut _ as *mut _),
-                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-                    )
-                    .is_ok()
-                };
-                if wa_ok {
-                    let wa_tuple = (wa.left, wa.top, wa.right, wa.bottom);
-                    let geom_mismatch = win_rect.left != wa.left
-                        || win_rect.top != wa.top
-                        || win_rect.right != wa.right
-                        || win_rect.bottom != wa.bottom;
-                    if last_work_area != Some(wa_tuple) || geom_mismatch {
-                        last_work_area = Some(wa_tuple);
-                        let raw_hwnd = hwnd.0 as isize;
-                        let app_emit = app.clone();
-                        let _ = app.run_on_main_thread(move || {
-                            let h = HWND(raw_hwnd as *mut core::ffi::c_void);
-                            let w = (wa.right - wa.left).max(640);
-                            let hh = (wa.bottom - wa.top).max(480);
-                            unsafe {
-                                let anchor = find_insert_after_above_desktop(h);
-                                let _ = SetWindowPos(
-                                    h,
-                                    anchor,
-                                    wa.left,
-                                    wa.top,
-                                    w,
-                                    hh,
-                                    SWP_NOACTIVATE,
-                                );
-                            }
-                            let _ = app_emit.emit("workarea-changed", (w, hh));
-                        });
-                    }
-                }
-            }
-
-            let rel_x = pt.x - win_rect.left;
-            let rel_y = pt.y - win_rect.top;
-
-            let should_interact = if let Ok(guard) = interactive_state().lock() {
-                if guard.force_interactive || guard.rects.is_empty() {
-                    true
-                } else {
-                    guard.rects.iter().any(|r| {
-                        rel_x >= r.left - 6
-                            && rel_x <= r.right + 6
-                            && rel_y >= r.top - 6
-                            && rel_y <= r.bottom + 6
-                    })
-                }
-            } else {
-                true
-            };
-
-            let want_ignore = !should_interact;
-            if currently_ignoring != Some(want_ignore) {
-                currently_ignoring = Some(want_ignore);
-                let raw_hwnd = hwnd.0 as isize;
+                ignoring.insert(label.clone(), ignore);
+                let handle = app.clone();
+                let label = label.clone();
                 let _ = app.run_on_main_thread(move || {
-                    use windows::Win32::UI::WindowsAndMessaging::{
-                        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW,
-                        WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                    let Some(win) = handle.get_webview_window(&label) else {
+                        return;
                     };
-                    let h = HWND(raw_hwnd as *mut core::ffi::c_void);
-                    // Keep WS_EX_LAYERED permanently enabled so DWM never tears down/rebuilds
-                    // the DirectComposition layered surface (prevents hover shadow flicker).
-                    // Toggle ONLY WS_EX_TRANSPARENT for hit-test click-through!
-                    let base_bits = (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0) as isize;
-                    let transparent_bit = WS_EX_TRANSPARENT.0 as isize;
-                    unsafe {
-                        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-                        let next_ex = if want_ignore {
-                            (ex | base_bits | transparent_bit) & !(WS_EX_APPWINDOW.0 as isize)
-                        } else {
-                            ((ex & !transparent_bit) | base_bits) & !(WS_EX_APPWINDOW.0 as isize)
-                        };
-                        if next_ex != ex {
-                            SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex);
-                        }
+                    let Ok(raw) = win.hwnd() else { return };
+                    let h = HWND(raw.0 as *mut _);
+                    if anchor && RAISED_HWND.load(Ordering::Relaxed) != h.0 as isize {
+                        unsafe { enforce_above_desktop_zorder(h) };
+                    }
+                    if resize {
+                        fit_work_area(&win, area);
+                    }
+                    if change {
+                        set_click_through(h, ignore);
                     }
                 });
             }
         }
     });
     #[cfg(not(windows))]
-    {
-        let _ = app;
-    }
+    let _ = app;
 }
 
 pub fn create_desktop_entry(is_dir: bool, base_name: &str) -> Result<String, String> {
@@ -246,8 +198,6 @@ pub fn create_desktop_entry(is_dir: bool, base_name: &str) -> Result<String, Str
 }
 
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-static ORIGINAL_WNDPROC: AtomicIsize = AtomicIsize::new(0);
-static LOCK_TO_BOTTOM: AtomicBool = AtomicBool::new(true);
 
 fn icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -293,12 +243,13 @@ pub fn scan_desktop_items() -> Vec<DesktopItem> {
     let mut items = Vec::new();
 
     #[cfg(windows)]
-    unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(
+    let initialized = unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
             None,
             windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-        );
-    }
+        )
+        .is_ok()
+    };
 
     for (dir_path, is_public) in desktop_directories() {
         let Ok(entries) = fs::read_dir(&dir_path) else {
@@ -367,7 +318,11 @@ pub fn scan_desktop_items() -> Vec<DesktopItem> {
         }
     }
 
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    #[cfg(windows)]
+    if initialized {
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+    items.sort_by_cached_key(|item| item.name.to_lowercase());
     items
 }
 
@@ -407,12 +362,12 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 #[cfg(windows)]
 fn extract_icon_png_data_url(path: &Path) -> Option<String> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    };
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP};
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+    };
     use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
@@ -420,6 +375,21 @@ fn extract_icon_png_data_url(path: &Path) -> Option<String> {
     let mut shfi = SHFILEINFOW::default();
 
     unsafe {
+        // Request an icon, never a document thumbnail. The default large
+        // system icon is often only 32px, below the physical size at 125% DPI.
+        let factory: windows::core::Result<IShellItemImageFactory> =
+            SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None);
+        if let Ok(factory) = factory {
+            if let Ok(bitmap) = factory.GetImage(SIZE { cx: 48, cy: 48 }, SIIGBF_ICONONLY) {
+                let result = icon_bitmap_url(bitmap, HBITMAP::default());
+                let _ = DeleteObject(bitmap);
+                if result.is_some() {
+                    return result;
+                }
+            }
+        }
+
+        // Retain support for legacy icons with a separate transparency mask.
         let res = SHGetFileInfoW(
             PCWSTR(wide.as_ptr()),
             FILE_FLAGS_AND_ATTRIBUTES(0),
@@ -438,103 +408,12 @@ fn extract_icon_png_data_url(path: &Path) -> Option<String> {
             return None;
         }
 
-        let result = (|| -> Option<String> {
-            let hbm = if !icon_info.hbmColor.0.is_null() {
-                icon_info.hbmColor
-            } else {
-                icon_info.hbmMask
-            };
-            if hbm.0.is_null() {
-                return None;
-            }
-
-            let mut bm = BITMAP::default();
-            if GetObjectW(
-                hbm,
-                std::mem::size_of::<BITMAP>() as i32,
-                Some(&mut bm as *mut _ as *mut _),
-            ) == 0
-            {
-                return None;
-            }
-
-            let width = bm.bmWidth.max(1) as u32;
-            let height = bm.bmHeight.unsigned_abs().max(1);
-            let mut bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width as i32,
-                    biHeight: -(height as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-
-            let hdc = GetDC(HWND::default());
-            if hdc.0.is_null() {
-                return None;
-            }
-
-            let mut bgra = vec![0u8; (width * height * 4) as usize];
-            let scan_lines = GetDIBits(
-                hdc,
-                hbm,
-                0,
-                height,
-                Some(bgra.as_mut_ptr() as *mut _),
-                &mut bmi,
-                DIB_RGB_COLORS,
-            );
-
-            if scan_lines == 0 {
-                ReleaseDC(HWND::default(), hdc);
-                return None;
-            }
-
-            let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
-            if !has_alpha && !icon_info.hbmMask.0.is_null() {
-                let mut mask_bgra = vec![0u8; (width * height * 4) as usize];
-                let mask_lines = GetDIBits(
-                    hdc,
-                    icon_info.hbmMask,
-                    0,
-                    height,
-                    Some(mask_bgra.as_mut_ptr() as *mut _),
-                    &mut bmi,
-                    DIB_RGB_COLORS,
-                );
-                if mask_lines > 0 {
-                    for (px, mpx) in bgra.chunks_exact_mut(4).zip(mask_bgra.chunks_exact(4)) {
-                        px[3] = if mpx[0] == 0 { 255 } else { 0 };
-                    }
-                } else {
-                    for px in bgra.chunks_exact_mut(4) {
-                        px[3] = 255;
-                    }
-                }
-            }
-
-            ReleaseDC(HWND::default(), hdc);
-
-            let mut rgba = Vec::with_capacity(bgra.len());
-            for px in bgra.chunks_exact(4) {
-                rgba.push(px[2]);
-                rgba.push(px[1]);
-                rgba.push(px[0]);
-                rgba.push(px[3]);
-            }
-
-            let img = image::RgbaImage::from_raw(width, height, rgba)?;
-            let mut png_bytes = Vec::new();
-            img.write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-                .ok()?;
-
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
-            Some(format!("data:image/png;base64,{}", encoded))
-        })();
+        let color = if icon_info.hbmColor.0.is_null() {
+            icon_info.hbmMask
+        } else {
+            icon_info.hbmColor
+        };
+        let result = icon_bitmap_url(color, icon_info.hbmMask);
 
         if !icon_info.hbmColor.0.is_null() {
             let _ = DeleteObject(icon_info.hbmColor);
@@ -546,6 +425,102 @@ fn extract_icon_png_data_url(path: &Path) -> Option<String> {
 
         result
     }
+}
+
+#[cfg(windows)]
+unsafe fn icon_bitmap_url(
+    hbm: windows::Win32::Graphics::Gdi::HBITMAP,
+    mask: windows::Win32::Graphics::Gdi::HBITMAP,
+) -> Option<String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS,
+    };
+    let mut bm = BITMAP::default();
+    if GetObjectW(
+        hbm,
+        std::mem::size_of::<BITMAP>() as i32,
+        Some(&mut bm as *mut _ as *mut _),
+    ) == 0
+    {
+        return None;
+    }
+
+    let width = bm.bmWidth.max(1) as u32;
+    let height = bm.bmHeight.unsigned_abs().max(1);
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let hdc = GetDC(HWND::default());
+    if hdc.0.is_null() {
+        return None;
+    }
+
+    let mut bgra = vec![0u8; (width * height * 4) as usize];
+    let scan_lines = GetDIBits(
+        hdc,
+        hbm,
+        0,
+        height,
+        Some(bgra.as_mut_ptr() as *mut _),
+        &mut bmi,
+        DIB_RGB_COLORS,
+    );
+
+    if scan_lines == 0 {
+        ReleaseDC(HWND::default(), hdc);
+        return None;
+    }
+
+    let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+    if !has_alpha && mask.0.is_null() {
+        ReleaseDC(HWND::default(), hdc);
+        return None;
+    }
+    if !has_alpha {
+        let mut mask_bgra = vec![0u8; (width * height * 4) as usize];
+        let mask_lines = GetDIBits(
+            hdc,
+            mask,
+            0,
+            height,
+            Some(mask_bgra.as_mut_ptr() as *mut _),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        if mask_lines > 0 {
+            for (px, mpx) in bgra.chunks_exact_mut(4).zip(mask_bgra.chunks_exact(4)) {
+                px[3] = if mpx[0] == 0 { 255 } else { 0 };
+            }
+        } else {
+            for px in bgra.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+    }
+
+    ReleaseDC(HWND::default(), hdc);
+
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let img = image::RgbaImage::from_raw(width, height, bgra)?;
+    let mut png_bytes = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .ok()?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+    Some(format!("data:image/png;base64,{}", encoded))
 }
 
 pub fn open_desktop_item(path: &str) -> Result<(), String> {
@@ -907,6 +882,15 @@ unsafe fn find_desktop_host_hwnd() -> Option<windows::Win32::Foundation::HWND> {
     None
 }
 
+// Multiple FluentDesk windows form one layer. Do not repeatedly push each
+// other below the desktop when their work areas are on different monitors.
+#[cfg(windows)]
+unsafe fn same_process(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    let mut pid = 0;
+    windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    pid == std::process::id()
+}
+
 /// Finds the exact `hwndInsertAfter` anchor so `my_hwnd` sits IMMEDIATELY ABOVE `desktop_host`
 /// (visible on Win+D / Show Desktop!) and STRICTLY BELOW every normal app window.
 #[cfg(windows)]
@@ -940,7 +924,7 @@ unsafe fn find_insert_after_above_desktop(
             continue;
         }
         // Skip windows owned by us
-        if GetWindowLongPtrW(cur, GWLP_HWNDPARENT) == my_hwnd.0 as isize {
+        if same_process(cur) || GetWindowLongPtrW(cur, GWLP_HWNDPARENT) == my_hwnd.0 as isize {
             continue;
         }
         // If we reached the topmost band (e.g. Taskbar during Win+D!), place at top of non-topmost band
@@ -990,7 +974,7 @@ unsafe fn desktop_zorder_needs_fix(my_hwnd: windows::Win32::Foundation::HWND) ->
         if !IsWindowVisible(cur).as_bool() {
             continue;
         }
-        if GetWindowLongPtrW(cur, GWLP_HWNDPARENT) == my_hwnd.0 as isize {
+        if same_process(cur) || GetWindowLongPtrW(cur, GWLP_HWNDPARENT) == my_hwnd.0 as isize {
             continue;
         }
         let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
@@ -1054,72 +1038,41 @@ unsafe extern "system" fn desktop_wndproc(
     msg: u32,
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
+    subclass_id: usize,
+    _data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::{LRESULT, RECT};
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, DefWindowProcW, SetWindowPos, SystemParametersInfoW, SC_MINIMIZE,
-        SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
-        WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDPROC,
+        SC_MINIMIZE, SWP_NOZORDER, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_NCDESTROY,
+        WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
     };
 
+    let raw = hwnd.0 as isize;
     match msg {
-        WM_SYSCOMMAND => {
-            // Block Win+M / Win+D minimize commands
-            if (wparam.0 & 0xFFF0) == SC_MINIMIZE as usize {
-                return LRESULT(0);
+        windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
+        | windows::Win32::UI::WindowsAndMessaging::WM_DPICHANGED
+        | windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
+            crate::displays::notify_change()
+        }
+        WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_MINIMIZE as usize => return LRESULT(0),
+        WM_WINDOWPOSCHANGING if RAISED_HWND.load(Ordering::Relaxed) != raw && lparam.0 != 0 => {
+            let wp = lparam.0 as *mut WINDOWPOS;
+            if ((*wp).flags & SWP_NOZORDER).0 == 0 {
+                (*wp).hwndInsertAfter = find_insert_after_above_desktop(hwnd);
             }
         }
-        WM_WINDOWPOSCHANGING => {
-            if LOCK_TO_BOTTOM.load(Ordering::Relaxed) && lparam.0 != 0 {
-                let wp = lparam.0 as *mut WINDOWPOS;
-                if ((*wp).flags & SWP_NOZORDER).0 == 0 {
-                    (*wp).hwndInsertAfter = find_insert_after_above_desktop(hwnd);
-                }
-            }
+        WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+            let _ = RAISED_HWND.compare_exchange(raw, 0, Ordering::Relaxed, Ordering::Relaxed);
+            enforce_above_desktop_zorder(hwnd);
         }
-        WM_ACTIVATE => {
-            let active_state = (wparam.0 & 0xFFFF) as u32;
-            if active_state == WA_INACTIVE {
-                // Whenever user clicks any normal app (WeChat, Browser, IDE, etc.),
-                // immediately re-engage desktop layer lock so FluentDesk never covers apps!
-                LOCK_TO_BOTTOM.store(true, Ordering::Relaxed);
-                enforce_above_desktop_zorder(hwnd);
-            }
-        }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
-            let mut work_area = RECT::default();
-            if SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                Some(&mut work_area as *mut _ as *mut _),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-            .is_ok()
-            {
-                let width = (work_area.right - work_area.left).max(640);
-                let height = (work_area.bottom - work_area.top).max(480);
-                let anchor = find_insert_after_above_desktop(hwnd);
-                let _ = SetWindowPos(
-                    hwnd,
-                    anchor,
-                    work_area.left,
-                    work_area.top,
-                    width,
-                    height,
-                    SWP_NOACTIVATE,
-                );
-            }
+        WM_NCDESTROY => {
+            let _ = RAISED_HWND.compare_exchange(raw, 0, Ordering::Relaxed, Ordering::Relaxed);
+            let _ = RemoveWindowSubclass(hwnd, Some(desktop_wndproc), subclass_id);
         }
         _ => {}
     }
-
-    let orig = ORIGINAL_WNDPROC.load(Ordering::Relaxed);
-    if orig != 0 {
-        let orig_fn: WNDPROC = std::mem::transmute(orig);
-        return CallWindowProcW(orig_fn, hwnd, msg, wparam, lparam);
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 pub fn is_another_instance_running() -> bool {
@@ -1140,82 +1093,64 @@ pub fn is_another_instance_running() -> bool {
     }
 }
 
-/// Initializes FluentDesk strictly on the desktop bottom layer (below all apps, above wallpaper),
-/// owned by Progman so Win+D does not minimize it, and never steals focus on launch.
-pub fn init_desktop_bottom_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+pub fn fit_work_area(window: &tauri::WebviewWindow, area: WorkArea) {
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::{HWND, RECT};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-            GWLP_HWNDPARENT, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, SPI_GETWORKAREA,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
-            WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-        };
-
-        let raw = window.hwnd().map_err(|e| e.to_string())?;
-        let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
-
-        let mut work_area = RECT::default();
+        use tauri::Emitter;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        let Ok(raw) = window.hwnd() else { return };
         unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                Some(&mut work_area as *mut _ as *mut _),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
-
-            // 1. Install subclass hook FIRST
-            if ORIGINAL_WNDPROC.load(Ordering::Relaxed) == 0 {
-                let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, desktop_wndproc as *const () as isize);
-                ORIGINAL_WNDPROC.store(prev, Ordering::Relaxed);
-            }
-            LOCK_TO_BOTTOM.store(true, Ordering::Relaxed);
-
-            // 2. Show via Tauri so tao's internal WindowFlags::VISIBLE stays true
-            let _ = window.show();
-
-            // 3. Strip minimize/maximize capability so Win+M / Win+D cannot minimize FluentDesk
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let clean_style = style & !((WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize);
-            SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style);
-
-            // 4. Hide from Alt+Tab and Taskbar and set WS_EX_LAYERED once persistently
-            //    so toggling WS_EX_TRANSPARENT later never flashes DWM shadows
-            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let new_style = (ex_style | WS_EX_TOOLWINDOW.0 as isize | WS_EX_LAYERED.0 as isize)
-                & !(WS_EX_APPWINDOW.0 as isize);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
-
-            // 5. Set Desktop Host (Progman/WorkerW) as Owner AFTER window.show()
-            // so Win+D ("Show Desktop") raises FluentDesk together with the wallpaper!
-            if let Some(desktop_host) = find_desktop_host_hwnd() {
-                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, desktop_host.0 as isize);
-            }
-
-            // 6. Lock geometry to monitor work area strictly ABOVE desktop_host and BELOW normal apps
-            let width = (work_area.right - work_area.left).max(640);
-            let height = (work_area.bottom - work_area.top).max(480);
-            let anchor = find_insert_after_above_desktop(hwnd);
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
-                hwnd,
-                anchor,
-                work_area.left,
-                work_area.top,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                HWND(raw.0 as *mut _),
+                HWND::default(),
+                area.x,
+                area.y,
+                area.width,
+                area.height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
             );
         }
-        Ok(())
+        let _ = window.emit_to(
+            window.label(),
+            "workarea-changed",
+            (area.width, area.height),
+        );
     }
-    #[cfg(not(windows))]
+}
+
+/// Must run on the window's owning thread. The subclass chain belongs to this HWND.
+pub fn init_desktop_bottom_window(
+    window: &tauri::WebviewWindow,
+    area: WorkArea,
+) -> Result<(), String> {
+    #[cfg(windows)]
     {
-        let _ = window;
-        Ok(())
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::SetWindowSubclass;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        };
+        let raw = window.hwnd().map_err(|e| e.to_string())?;
+        let hwnd = HWND(raw.0 as *mut _);
+        unsafe {
+            if !SetWindowSubclass(hwnd, Some(desktop_wndproc), 1, 0).as_bool() {
+                return Err("安装桌面窗口消息处理失败".into());
+            }
+            // Position while hidden to avoid flashing on the primary display.
+            fit_work_area(window, area);
+            window.show().map_err(|e| e.to_string())?;
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_STYLE,
+                style & !((WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize),
+            );
+            set_click_through(hwnd, false);
+            enforce_above_desktop_zorder(hwnd);
+        }
     }
+    Ok(())
 }
 
 /// When `foreground_temporarily == false` (default): strictly locked to HWND_BOTTOM behind all apps.
@@ -1236,13 +1171,18 @@ pub fn set_window_z_layer(
         let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
         unsafe {
             if foreground_temporarily {
-                LOCK_TO_BOTTOM.store(false, Ordering::Relaxed);
+                RAISED_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
                 // Ensure never topmost, just normal foreground temporarily
                 let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 let _ = SetForegroundWindow(hwnd);
             } else {
-                LOCK_TO_BOTTOM.store(true, Ordering::Relaxed);
+                let _ = RAISED_HWND.compare_exchange(
+                    hwnd.0 as isize,
+                    0,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
                 enforce_above_desktop_zorder(hwnd);
             }
         }

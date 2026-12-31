@@ -1,3 +1,4 @@
+import type { StartPanelDrag } from "../utils/panelDrag";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -32,6 +33,7 @@ interface WeatherDioramaWidgetProps {
   loading: boolean;
   error: string | null;
   onChangePos: (next: WidgetBoxLayout) => void;
+  onStartPanelDrag: StartPanelDrag;
   onDragLockChange: (locked: boolean) => void;
   onRefresh: () => void;
   onChangeCity: (city: string) => void;
@@ -421,6 +423,7 @@ export const WeatherDioramaWidget: React.FC<WeatherDioramaWidgetProps> = ({
   loading,
   error,
   onChangePos,
+  onStartPanelDrag,
   onDragLockChange,
   onRefresh,
   onChangeCity,
@@ -432,7 +435,6 @@ export const WeatherDioramaWidget: React.FC<WeatherDioramaWidgetProps> = ({
   const [previewIdx, setPreviewIdx] = useState(0);
   const [editingCity, setEditingCity] = useState(false);
   const [cityDraft, setCityDraft] = useState("");
-  const dragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const resizeRef = useRef<{ sx: number; sy: number; ow: number } | null>(null);
 
   const activePreset = PREVIEW_PRESETS[previewIdx];
@@ -512,7 +514,7 @@ export const WeatherDioramaWidget: React.FC<WeatherDioramaWidgetProps> = ({
     return () => window.clearTimeout(t);
   }, [editingCity]);
 
-  // ==================== 60FPS CLAY OVERLAY FX ENGINE ====================
+  // Limit ambient animation work on high-refresh-rate displays.
   useEffect(() => {
     if (pos.collapsed) return;
     const canvas = canvasRef.current;
@@ -693,13 +695,15 @@ export const WeatherDioramaWidget: React.FC<WeatherDioramaWidgetProps> = ({
     let lastTime = performance.now();
     let rafId = 0;
     let running = !document.hidden;
+    let timer = 0;
+    const card = stage.parentElement;
 
     const frame = (now: number) => {
       if (!running) {
         rafId = 0;
         return;
       }
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       elapsed += dt;
 
@@ -1296,12 +1300,18 @@ export const WeatherDioramaWidget: React.FC<WeatherDioramaWidgetProps> = ({
         ctx.fillRect(0, 0, viewW, viewH);
       }
 
-      rafId = requestAnimationFrame(frame);
+      // Avoid waking on every refresh of a high-refresh-rate monitor.
+      rafId = 0;
+      const interval = card?.matches(":hover") ? 50 : 1000 / 12;
+      timer = window.setTimeout(() => {
+        if (running) rafId = requestAnimationFrame(frame);
+      }, Math.max(0, interval - (performance.now() - now) - 5));
     };
 
     const onVisibilityChange = () => {
       if (document.hidden) {
         running = false;
+        window.clearTimeout(timer);
         if (rafId) {
           cancelAnimationFrame(rafId);
           rafId = 0;
@@ -1321,54 +1331,13 @@ export const WeatherDioramaWidget: React.FC<WeatherDioramaWidgetProps> = ({
 
     return () => {
       running = false;
+      window.clearTimeout(timer);
       if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       ro?.disconnect();
     };
   }, [pos.collapsed]);
 
-  // Drag to reposition Weather Widget
-  const handleHeaderDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setDragging(true);
-    onDragLockChange(true);
-    dragRef.current = { sx: e.clientX, sy: e.clientY, ox: pos.x, oy: pos.y };
-
-    const onMove = (ev: PointerEvent) => {
-      if (!dragRef.current) return;
-      const effH = pos.collapsed ? 36 : height;
-      const nx = Math.max(
-        10,
-        Math.min(
-          window.innerWidth - width - 10,
-          snap(dragRef.current.ox + ev.clientX - dragRef.current.sx, snapToGrid)
-        )
-      );
-      const ny = Math.max(
-        10,
-        Math.min(
-          window.innerHeight - effH - 10,
-          snap(dragRef.current.oy + ev.clientY - dragRef.current.sy, snapToGrid)
-        )
-      );
-      onChangePos({ ...pos, x: nx, y: ny });
-    };
-
-    const onUp = () => {
-      setDragging(false);
-      onDragLockChange(false);
-      dragRef.current = null;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
-  // Aspect-locked resize so the 720x618 clay diorama never stretches or crops
   const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pos.collapsed || e.button !== 0) return;
     e.preventDefault();
@@ -1483,7 +1452,7 @@ export const WeatherDioramaWidget: React.FC<WeatherDioramaWidgetProps> = ({
       {/* Floating Clay / Cream Glass Header */}
       <div
         className={`fence-header ${pos.collapsed ? "" : "weather-floating-header"}`}
-        onPointerDown={handleHeaderDrag}
+        onPointerDown={(e) => onStartPanelDrag(e, WEATHER_WIDGET_ID, setDragging)}
         onDoubleClick={() => onChangePos({ ...pos, collapsed: !pos.collapsed })}
       >
         <div className="fence-title-group">

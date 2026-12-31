@@ -16,6 +16,7 @@ export interface DesktopItem {
 
 export interface FenceConfig {
   id: string;
+  displayId?: string;
   title: string;
   icon: "apps" | "docs" | "folders" | "media" | "archives" | "custom";
   accentColor: string;
@@ -46,6 +47,7 @@ export interface LayoutSnapshot {
 export type ShredderSkin = "bunny_blue" | "bunny_sakura" | "fluent_dark" | "cyber_neon";
 
 export interface WidgetBoxLayout {
+  displayId?: string;
   x: number;
   y: number;
   width?: number;
@@ -80,6 +82,27 @@ export interface AppSettings {
 export interface ViewportSize {
   width: number;
   height: number;
+}
+
+export interface DesktopDisplay extends ViewportSize {
+  id: string;
+  primary: boolean;
+  x: number;
+  y: number;
+  label: string | null;
+  work: ViewportSize & { x: number; y: number };
+  scalePercent: number;
+}
+
+export interface DisplayStatus {
+  screens: DesktopDisplay[];
+  fallback: boolean;
+}
+
+export interface SharedChanges extends Partial<Omit<PersistedState, "settings" | "fences">> {
+  settings?: Partial<AppSettings>;
+  panels?: FenceConfig[];
+  removed?: string[];
 }
 
 export interface ResolutionLayoutProfile {

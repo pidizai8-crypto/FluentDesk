@@ -67,29 +67,156 @@ fn config_dir_path() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn state_file_path() -> Result<PathBuf, String> {
-    Ok(config_dir_path()?.join("state.json"))
-}
-
 fn wallpaper_meta_path() -> Result<PathBuf, String> {
     Ok(config_dir_path()?.join("wallpaper_media.json"))
 }
 
-pub fn load_state_json() -> Result<Option<String>, String> {
-    let path = state_file_path()?;
+pub fn load_display_selection() -> Vec<String> {
+    config_dir_path()
+        .ok()
+        .and_then(|dir| fs::read(dir.join("displays.json")).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_display_selection(ids: &[String]) -> Result<(), String> {
+    write_config(
+        "displays.json",
+        &serde_json::to_string(ids).map_err(|e| e.to_string())?,
+    )
+}
+
+fn read_state() -> Result<Option<serde_json::Value>, String> {
+    let path = config_dir_path()?.join("state.json");
     if !path.exists() {
         return Ok(None);
     }
     let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    Ok(Some(content))
+    serde_json::from_str(&content)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
-pub fn save_state_json(json: &str) -> Result<(), String> {
-    let path = state_file_path()?;
+fn write_config(name: &str, json: &str) -> Result<(), String> {
+    let path = config_dir_path()?.join(name);
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+// Older builds cloned a complete layout per screen. Migrate the primary copy
+// once, preserving the original file separately before writing the new format.
+fn single_layout(mut state: serde_json::Value, primary: Option<&str>) -> serde_json::Value {
+    if let Some(root) = state.as_object_mut() {
+        root.remove("baseDisplayId");
+        if let Some(layouts) = root.remove("displayLayouts") {
+            if let Some(layout) = primary
+                .and_then(|id| layouts.get(id))
+                .and_then(|v| v.as_object())
+            {
+                root.extend(layout.clone());
+            }
+        }
+    }
+    state
+}
+
+pub fn load_layout(primary: Option<&str>) -> Result<Option<serde_json::Value>, String> {
+    Ok(read_state()?.map(|state| single_layout(state, primary)))
+}
+
+// Merge only edited panels into the latest layout. A late resize from one
+// window must not put another window's recently moved panels back.
+fn merge_layout(
+    state: &mut serde_json::Value,
+    mut changes: serde_json::Value,
+) -> Result<(), String> {
+    let root = state.as_object_mut().ok_or("无法读取桌面布局")?;
+    let patch = changes.as_object_mut().ok_or("无法读取桌面变更")?;
+    if let Some(settings) = patch.remove("settings") {
+        root.entry("settings")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or("无法读取桌面设置")?
+            .extend(settings.as_object().ok_or("无效的桌面设置")?.clone());
+    }
+    let fences = root
+        .get_mut("fences")
+        .and_then(|v| v.as_array_mut())
+        .ok_or("无法读取桌面分区")?;
+    if let Some(removed) = patch.remove("removed") {
+        let ids = removed.as_array().ok_or("无效的分区编号")?;
+        fences.retain(|f| !ids.contains(&f["id"]));
+    }
+    if let Some(panels) = patch.remove("panels") {
+        for panel in panels.as_array().ok_or("无效的桌面分区")? {
+            if let Some(old) = fences.iter_mut().find(|f| f["id"] == panel["id"]) {
+                *old = panel.clone();
+            } else {
+                fences.push(panel.clone());
+            }
+        }
+    }
+    root.extend(std::mem::take(patch));
+    Ok(())
+}
+
+pub fn save_layout(
+    primary: Option<&str>,
+    initial: serde_json::Value,
+    changes: &serde_json::Value,
+) -> Result<(), String> {
+    static WRITE_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap();
+    let mut state = match read_state()? {
+        Some(old) => {
+            if old.get("displayLayouts").is_some() {
+                let dir = config_dir_path()?;
+                let archive = dir.join("state.before-shared-layout.json");
+                if !archive.exists() {
+                    fs::copy(dir.join("state.json"), archive).map_err(|e| e.to_string())?;
+                }
+            }
+            single_layout(old, primary)
+        }
+        None => initial,
+    };
+    merge_layout(&mut state, changes.clone())?;
+    write_config(
+        "state.json",
+        &serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?,
+    )
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prefer_primary_and_merge_independent_panel_moves() {
+        let old = json!({"fences":[], "displayLayouts":{"main":{"fences":[{"id":"a"},{"id":"b"}]}},
+            "settings":{"theme":"dark"}, "todos":[42]});
+        let mut layout = single_layout(old, Some("main"));
+        merge_layout(
+            &mut layout,
+            json!({"panels":[{"id":"a","displayId":"right"}]}),
+        )
+        .unwrap();
+        merge_layout(
+            &mut layout,
+            json!({"panels":[{"id":"b","displayId":"left"}]}),
+        )
+        .unwrap();
+        assert_eq!(layout["fences"].as_array().unwrap().len(), 2);
+        assert_eq!(layout["fences"][0]["displayId"], "right");
+        assert_eq!(layout["fences"][1]["displayId"], "left");
+        assert_eq!(layout["todos"], json!([42]));
+        assert!(layout.get("displayLayouts").is_none());
+        merge_layout(&mut layout, json!({"removed":["b"], "panels":[{"id":"a"}]})).unwrap();
+        assert_eq!(layout["fences"], json!([{"id":"a"}]));
+    }
 }
 
 fn ext_lower(path: &Path) -> String {

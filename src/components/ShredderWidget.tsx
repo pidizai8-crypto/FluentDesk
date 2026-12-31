@@ -1,3 +1,4 @@
+import type { StartPanelDrag } from "../utils/panelDrag";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -34,15 +35,7 @@ import {
 import { SHREDDER_WIDGET_ID } from "../utils/repulsion";
 import { playEmptySound, playShredSound } from "../utils/shredSound";
 
-export const SHREDDER_SKIN_META: Record<
-  ShredderSkin,
-  { label: string; short: string; accent: string }
-> = {
-  bunny_blue: { label: "晴空小兔", short: "晴空兔", accent: "#42a7ea" },
-  bunny_sakura: { label: "樱花粉兔", short: "樱花兔", accent: "#f472b6" },
-  fluent_dark: { label: "Fluent 极简", short: "极简", accent: "#60cdff" },
-  cyber_neon: { label: "赛博霓虹", short: "赛博", accent: "#e879f9" },
-};
+import { SHREDDER_SKIN_META } from "../utils/shredderSkins";
 
 const SKIN_CYCLE: ShredderSkin[] = [
   "bunny_blue",
@@ -66,6 +59,7 @@ interface ShredderWidgetProps {
   shredTrigger: ShredVisualTrigger | null;
   onChangePos: (next: WidgetBoxLayout) => void;
   onChangeSkin: (skin: ShredderSkin) => void;
+  onStartPanelDrag: StartPanelDrag;
   onDragLockChange: (locked: boolean) => void;
   onToggleSound: () => void;
   onShredExternalPaths: (paths: string[]) => Promise<boolean>;
@@ -442,6 +436,7 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
   shredTrigger,
   onChangePos,
   onChangeSkin,
+  onStartPanelDrag,
   onDragLockChange,
   onToggleSound,
   onShredExternalPaths,
@@ -472,6 +467,7 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
   const lastSyncedSkinRef = useRef<ShredderSkin>(skin);
   const windAccelRef = useRef<number>(0);
   const armedRef = useRef<boolean>(false);
+  const wakeCanvas = useRef<(() => void) | null>(null);
 
   const [dragging, setDragging] = useState(false);
   const [hoverDrop, setHoverDrop] = useState(false);
@@ -481,9 +477,6 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
   const [bunnyImgReady, setBunnyImgReady] = useState(false);
   const [bunnyHasPaper, setBunnyHasPaper] = useState(false);
 
-  const dragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; lastX: number } | null>(
-    null
-  );
   const resizeRef = useRef<{ sx: number; sy: number; ow: number; oh: number } | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
 
@@ -629,7 +622,10 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     syncSize();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncSize) : null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
+      syncSize();
+      wakeCanvas.current?.();
+    }) : null;
     ro?.observe(stage);
 
     let rafId = 0;
@@ -877,7 +873,16 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
       ctx.restore(); // end machine tremor/hop
       ctx.restore(); // end virtual stage fit
 
-      rafId = requestAnimationFrame(frame);
+      const moving = armed || bunnyJobRef.current || bunnySparkleRef.current > 0 ||
+        bin.dump !== null || bin.items.some(item => !item.atRest);
+      rafId = moving ? requestAnimationFrame(frame) : 0;
+    };
+
+    wakeCanvas.current = () => {
+      if (running && !rafId) {
+        last = performance.now();
+        rafId = requestAnimationFrame(frame);
+      }
     };
 
     const onVis = () => {
@@ -902,6 +907,7 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
 
     return () => {
       running = false;
+      wakeCanvas.current = null;
       if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener("visibilitychange", onVis);
       ro?.disconnect();
@@ -944,7 +950,10 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
     };
     syncBinSize();
 
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncBinSize) : null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
+      syncBinSize();
+      wakeCanvas.current?.();
+    }) : null;
     ro?.observe(wrap);
 
     let rafId = 0;
@@ -1185,15 +1194,24 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
         ctx.restore();
       }
 
-      rafId = requestAnimationFrame(renderFrame);
+      const moving = curPhase !== "idle" || armedRef.current || dust.length ||
+        ribbons.some(r => r.state !== "settled");
+      rafId = moving ? requestAnimationFrame(renderFrame) : 0;
     };
 
+    wakeCanvas.current = () => {
+      if (!rafId) rafId = requestAnimationFrame(renderFrame);
+    };
     rafId = requestAnimationFrame(renderFrame);
     return () => {
+      wakeCanvas.current = null;
       cancelAnimationFrame(rafId);
       ro?.disconnect();
     };
   }, [pos.collapsed, bunnyMode, cyberMode]);
+
+  // The idle canvas is static. Wake it on an interaction or a bin update.
+  useEffect(() => { wakeCanvas.current?.(); }, [phase, isArmed, recycleInfo.itemCount]);
 
   // Trigger visual shred sequence helper (skin-aware!)
   const fireShredVisual = useCallback(
@@ -1286,52 +1304,6 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
     }
   }, [osDrag, pos.collapsed, fireShredVisual, onShredExternalPaths]);
 
-  // Drag to reposition Shredder Widget
-  const handleHeaderDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setDragging(true);
-    onDragLockChange(true);
-    dragRef.current = { sx: e.clientX, sy: e.clientY, ox: pos.x, oy: pos.y, lastX: e.clientX };
-
-    const onMove = (ev: PointerEvent) => {
-      if (!dragRef.current) return;
-      const stepDx = ev.clientX - dragRef.current.lastX;
-      dragRef.current.lastX = ev.clientX;
-      windAccelRef.current = Math.max(-2.5, Math.min(2.5, -stepDx * 0.12));
-
-      const effH = pos.collapsed ? 36 : height;
-      const nx = Math.max(
-        10,
-        Math.min(
-          window.innerWidth - width - 10,
-          snap(dragRef.current.ox + ev.clientX - dragRef.current.sx, snapToGrid)
-        )
-      );
-      const ny = Math.max(
-        10,
-        Math.min(
-          window.innerHeight - effH - 10,
-          snap(dragRef.current.oy + ev.clientY - dragRef.current.sy, snapToGrid)
-        )
-      );
-      onChangePos({ ...pos, x: nx, y: ny });
-    };
-
-    const onUp = () => {
-      setDragging(false);
-      onDragLockChange(false);
-      dragRef.current = null;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
-  // Skin-aware bounded resize (aspect-locked for Bunny skins; free bounded resize for Fluent/Cyber)
   const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pos.collapsed || e.button !== 0) return;
     e.preventDefault();
@@ -1493,10 +1465,11 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
       onDoubleClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.stopPropagation()}
     >
+      {skin === "fluent_dark" && <canvas className="panel-glass" aria-hidden="true" />}
       {/* Header */}
       <div
         className="fence-header shredder-header"
-        onPointerDown={handleHeaderDrag}
+        onPointerDown={(e) => onStartPanelDrag(e, SHREDDER_WIDGET_ID, setDragging, (dx) => { windAccelRef.current = Math.max(-2.5, Math.min(2.5, -dx * 0.12)); })}
         onDoubleClick={() => onChangePos({ ...pos, collapsed: !pos.collapsed })}
       >
         <div className="fence-title-group">

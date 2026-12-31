@@ -1,3 +1,4 @@
+import type { StartPanelDrag } from "../utils/panelDrag";
 import React, { useRef, useState } from "react";
 import {
   Archive,
@@ -29,6 +30,7 @@ interface DesktopFenceProps {
   onOpenItem: (item: DesktopItem) => void;
   onUpdateFence: (id: string, patch: Partial<FenceConfig>) => void;
   onStartIconDrag: (item: DesktopItem, e: React.PointerEvent) => void;
+  onStartPanelDrag: StartPanelDrag;
   onDragLockChange: (locked: boolean) => void;
   onItemContextMenu: (e: React.MouseEvent, item: DesktopItem) => void;
   onFenceContextMenu: (e: React.MouseEvent, fence: FenceConfig) => void;
@@ -78,12 +80,12 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
   onOpenItem,
   onUpdateFence,
   onStartIconDrag,
+  onStartPanelDrag,
   onDragLockChange,
   onItemContextMenu,
   onFenceContextMenu,
 }) => {
   const [dragging, setDragging] = useState(false);
-  const dragStateRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const resizeStateRef = useRef<{ startX: number; startY: number; origW: number; origH: number } | null>(null);
 
   const renderFenceIcon = () => {
@@ -102,44 +104,6 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
       default:
         return <Sparkles {...props} />;
     }
-  };
-
-  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (fence.locked || e.button !== 0) return;
-    if ((e.target as HTMLElement).closest("button")) return;
-
-    e.preventDefault();
-    e.stopPropagation();
-    setDragging(true);
-    onDragLockChange(true);
-    dragStateRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: fence.x,
-      origY: fence.y,
-    };
-
-    const onMove = (ev: PointerEvent) => {
-      if (!dragStateRef.current) return;
-      const dx = ev.clientX - dragStateRef.current.startX;
-      const dy = ev.clientY - dragStateRef.current.startY;
-      const maxX = Math.max(10, window.innerWidth - fence.width - 10);
-      const maxY = Math.max(10, window.innerHeight - (fence.collapsed ? 36 : fence.height) - 10);
-      const nx = Math.max(10, Math.min(maxX, snap(dragStateRef.current.origX + dx, snapToGrid)));
-      const ny = Math.max(10, Math.min(maxY, snap(dragStateRef.current.origY + dy, snapToGrid)));
-      onUpdateFence(fence.id, { x: nx, y: ny });
-    };
-
-    const onUp = () => {
-      setDragging(false);
-      onDragLockChange(false);
-      dragStateRef.current = null;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
   };
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -204,9 +168,10 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
         onFenceContextMenu(e, fence);
       }}
     >
+      <canvas className="panel-glass" aria-hidden="true" />
       <div
         className={`fence-header ${fence.locked ? "locked" : ""}`}
-        onPointerDown={handleHeaderPointerDown}
+        onPointerDown={(e) => onStartPanelDrag(e, fence.id, setDragging)}
         onDoubleClick={() => onUpdateFence(fence.id, { collapsed: !fence.collapsed })}
       >
         <div className="fence-title-group">
@@ -345,7 +310,7 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
                   <div className="list-meta">
                     <div className="list-name">{item.name}</div>
                     <div className="list-sub">
-                      {formatBytes(item.size)} · {item.ext.toUpperCase()}
+                      {item.isDir ? "文件夹" : [formatBytes(item.size), item.ext.toUpperCase()].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                 </div>

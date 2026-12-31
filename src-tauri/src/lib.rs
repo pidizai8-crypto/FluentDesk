@@ -1,4 +1,6 @@
 mod desktop;
+mod displays;
+mod memory;
 mod storage;
 mod system_stats;
 mod tray;
@@ -6,10 +8,10 @@ mod watcher;
 mod weather;
 
 use desktop::{DesktopItem, HitRect, RecycleBinInfo};
-use storage::WallpaperMediaInfo;
-use weather::WeatherData;
 use serde::Serialize;
+use storage::WallpaperMediaInfo;
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
+use weather::WeatherData;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,9 +22,30 @@ struct OsFileDragPayload {
     y: f64,
 }
 
+// Several windows can request the same desktop snapshot after a watcher event.
+static DESKTOP_ITEMS: std::sync::Mutex<Option<Vec<DesktopItem>>> = std::sync::Mutex::new(None);
+
+fn invalidate_desktop_items(app: &tauri::AppHandle) {
+    *DESKTOP_ITEMS.lock().unwrap() = None;
+    let _ = app.emit("desktop-changed", ());
+}
+
 #[tauri::command]
-fn get_desktop_items() -> Vec<DesktopItem> {
-    desktop::scan_desktop_items()
+fn refresh_desktop(app: tauri::AppHandle) {
+    invalidate_desktop_items(&app);
+}
+
+#[tauri::command]
+async fn get_desktop_items(force: bool) -> Result<Vec<DesktopItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut items = DESKTOP_ITEMS.lock().unwrap();
+        if force || items.is_none() {
+            *items = Some(desktop::scan_desktop_items());
+        }
+        items.as_ref().unwrap().clone()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -63,8 +86,12 @@ fn open_recycle_bin() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn update_interactive_regions(rects: Vec<HitRect>, force_interactive: bool) {
-    desktop::update_interactive_regions(rects, force_interactive);
+fn update_interactive_regions(
+    window: tauri::WebviewWindow,
+    rects: Vec<HitRect>,
+    force_interactive: bool,
+) {
+    desktop::update_interactive_regions(window.label(), rects, force_interactive);
 }
 
 #[tauri::command]
@@ -75,12 +102,10 @@ fn create_desktop_entry(is_dir: bool, base_name: String) -> Result<String, Strin
 #[tauri::command]
 async fn start_native_file_drag(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     paths: Vec<String>,
 ) -> Result<String, String> {
-    let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "主窗口未就绪".to_string())?;
-    let raw_hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let raw_hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
 
     let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
     app.run_on_main_thread(move || {
@@ -135,8 +160,10 @@ fn rename_item(old_path: String, new_name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn set_native_icons_visible(visible: bool) -> Result<bool, String> {
-    desktop::set_native_desktop_icons_visible(visible)
+fn set_native_icons_visible(app: tauri::AppHandle, visible: bool) -> Result<bool, String> {
+    let actual = desktop::set_native_desktop_icons_visible(visible)?;
+    let _ = app.emit("native-icons-changed", actual);
+    Ok(actual)
 }
 
 #[tauri::command]
@@ -150,34 +177,50 @@ fn get_auto_start() -> bool {
 }
 
 #[tauri::command]
-fn set_auto_start(enabled: bool) -> Result<bool, String> {
-    desktop::set_auto_start_enabled(enabled)
+fn set_auto_start(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    let actual = desktop::set_auto_start_enabled(enabled)?;
+    let _ = app.emit("auto-start-changed", actual);
+    Ok(actual)
 }
 
 #[tauri::command]
-fn set_desktop_layer(app: tauri::AppHandle, pinned_top: bool) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        desktop::set_window_z_layer(&win, pinned_top)?;
-    }
+fn set_desktop_layer(window: tauri::WebviewWindow, pinned_top: bool) -> Result<(), String> {
+    desktop::set_window_z_layer(&window, pinned_top)
+}
+
+#[tauri::command]
+fn reset_workarea(window: tauri::WebviewWindow) -> Result<(), String> {
+    let status = displays::status(window.app_handle());
+    let screen = status.for_window(window.label()).ok_or("当前屏幕已断开")?;
+    desktop::fit_work_area(&window, screen.work);
     Ok(())
 }
 
 #[tauri::command]
-fn reset_workarea(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        desktop::init_desktop_bottom_window(&win)?;
+fn load_layout_state(window: tauri::WebviewWindow) -> Result<Option<serde_json::Value>, String> {
+    let status = displays::status(window.app_handle());
+    storage::load_layout(status.primary_id())
+}
+
+#[tauri::command]
+fn save_layout_state(
+    window: tauri::WebviewWindow,
+    layout: serde_json::Value,
+    shared: serde_json::Value,
+) -> Result<(), String> {
+    let status = displays::status(window.app_handle());
+    status.for_window(window.label()).ok_or("当前屏幕已断开")?;
+    storage::save_layout(status.primary_id(), layout, &shared)?;
+    if shared.as_object().is_some_and(|obj| !obj.is_empty()) {
+        for label in status
+            .active()
+            .filter_map(|s| s.label.as_deref())
+            .filter(|l| *l != window.label())
+        {
+            let _ = window.emit_to(label, "shared-state-changed", &shared);
+        }
     }
     Ok(())
-}
-
-#[tauri::command]
-fn load_layout_state() -> Result<Option<String>, String> {
-    storage::load_state_json()
-}
-
-#[tauri::command]
-fn save_layout_state(json: String) -> Result<(), String> {
-    storage::save_state_json(&json)
 }
 
 #[tauri::command]
@@ -186,20 +229,25 @@ fn load_wallpaper_media() -> Result<Option<WallpaperMediaInfo>, String> {
 }
 
 #[tauri::command]
-async fn pick_wallpaper_media() -> Result<Option<WallpaperMediaInfo>, String> {
-    tauri::async_runtime::spawn_blocking(storage::pick_wallpaper_media)
+async fn pick_wallpaper_media(app: tauri::AppHandle) -> Result<Option<WallpaperMediaInfo>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(storage::pick_wallpaper_media)
         .await
-        .map_err(|e| format!("打开文件选择框失败: {}", e))?
+        .map_err(|e| format!("打开文件选择框失败: {}", e))??;
+    if picked.is_some() {
+        let _ = app.emit("wallpaper-changed", &picked);
+    }
+    Ok(picked)
 }
 
 #[tauri::command]
-fn clear_custom_wallpaper() -> Result<(), String> {
-    storage::clear_custom_wallpaper()
+fn clear_custom_wallpaper(app: tauri::AppHandle) -> Result<(), String> {
+    storage::clear_custom_wallpaper()?;
+    let _ = app.emit("wallpaper-changed", ());
+    Ok(())
 }
 
 #[tauri::command]
 fn quit_and_restore(app: tauri::AppHandle) {
-    let _ = desktop::set_native_desktop_icons_visible(true);
     app.exit(0);
 }
 
@@ -210,15 +258,14 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .manage(displays::DisplayManager::default())
         .register_uri_scheme_protocol("fluentmedia", |_ctx, request| {
             storage::serve_wallpaper_media(&request)
         })
         .setup(|app| {
             tray::setup_tray(app)?;
 
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = desktop::init_desktop_bottom_window(&win);
-            }
+            displays::start(app.handle())?;
 
             watcher::start_desktop_watcher(app.handle().clone());
             system_stats::start_system_stats_emitter(app.handle().clone());
@@ -228,7 +275,10 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => {
-                let _ = desktop::set_native_desktop_icons_visible(true);
+                desktop::forget_window(window.label());
+            }
+            WindowEvent::CloseRequested { .. } => {
+                window.app_handle().exit(0);
             }
             WindowEvent::DragDrop(drag_ev) => {
                 let payload = match drag_ev {
@@ -259,13 +309,18 @@ pub fn run() {
                     _ => None,
                 };
                 if let Some(p) = payload {
-                    let _ = window.emit("os-file-drag", p);
+                    let _ = window.emit_to(window.label(), "os-file-drag", p);
                 }
             }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            displays::get_displays,
+            displays::set_displays,
+            memory::scan_memory,
+            memory::clean_memory,
             get_desktop_items,
+            refresh_desktop,
             open_item,
             reveal_item,
             delete_item_to_trash,
@@ -294,6 +349,11 @@ pub fn run() {
             clear_custom_wallpaper,
             quit_and_restore,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running FluentDesk");
+        .build(tauri::generate_context!())
+        .expect("error while building FluentDesk")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let _ = desktop::set_native_desktop_icons_visible(true);
+            }
+        });
 }

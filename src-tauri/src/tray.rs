@@ -5,8 +5,16 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, Emitter, Manager};
 
+fn open_settings(app: &tauri::AppHandle, action: &str) {
+    if let Some(win) = crate::displays::preferred_window(app) {
+        let _ = set_window_z_layer(&win, true);
+        let _ = app.emit_to(win.label(), "tray-action", action);
+    }
+}
+
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let settings_item = MenuItem::with_id(app, "settings", "打开 FluentDesk 控制中心", true, None::<&str>)?;
+    let memory_item = MenuItem::with_id(app, "memory", "内存清理…", true, None::<&str>)?;
     let organize_item = MenuItem::with_id(app, "organize", "一键智能整理桌面", true, None::<&str>)?;
     let toggle_fences = MenuItem::with_id(app, "toggle_fences", "隐藏 / 显示分区盒子", true, None::<&str>)?;
     let toggle_native = MenuItem::with_id(app, "toggle_native", "切换系统原生桌面图标", true, None::<&str>)?;
@@ -18,6 +26,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         app,
         &[
             &settings_item,
+            &memory_item,
             &organize_item,
             &toggle_fences,
             &toggle_native,
@@ -32,12 +41,14 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         .tooltip("FluentDesk · 灵境桌面（始终贴于桌面底层）")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "sink" => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = set_window_z_layer(&win, false);
+                for win in app.webview_windows().values() {
+                    let _ = set_window_z_layer(win, false);
                 }
             }
             "organize" => {
-                let _ = app.emit("tray-action", "organize");
+                if let Some(win) = crate::displays::preferred_window(app) {
+                    let _ = app.emit_to(win.label(), "tray-action", "organize");
+                }
             }
             "toggle_fences" => {
                 let _ = app.emit("tray-action", "toggle-fences");
@@ -49,14 +60,9 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                     let _ = app.emit("native-icons-changed", actual);
                 }
             }
-            "settings" => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = set_window_z_layer(&win, true);
-                }
-                let _ = app.emit("tray-action", "open-settings");
-            }
+            "settings" => open_settings(app, "open-settings"),
+            "memory" => open_settings(app, "open-memory"),
             "quit" => {
-                let _ = set_native_desktop_icons_visible(true);
                 app.exit(0);
             }
             _ => {}
@@ -69,10 +75,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             } = event
             {
                 let app = tray.app_handle();
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = set_window_z_layer(&win, true);
-                }
-                let _ = app.emit("tray-action", "open-settings");
+                open_settings(app, "open-settings");
             }
         });
 
