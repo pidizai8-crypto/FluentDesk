@@ -6,13 +6,13 @@ on:
 # Start manually from main after saving a draft named macos-v<version>.
 # The two jobs only attach ZIPs to that draft. Publishing is a separate action.
 concurrency:
-  group: fluentdesk-macos-release
+  group: fluentdesk-macos-release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   package:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -23,9 +23,11 @@ jobs:
           - target: aarch64-apple-darwin
             chip: Apple-Silicon-arm64
             arch: arm64
+            runner: macos-26
           - target: x86_64-apple-darwin
             chip: Intel-x86_64
             arch: x86_64
+            runner: macos-26-intel
     name: macOS / ${{ matrix.chip }}
     env:
       TARGET: ${{ matrix.target }}
