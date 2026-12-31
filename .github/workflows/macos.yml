@@ -1,0 +1,84 @@
+name: Build macOS packages
+
+on:
+  workflow_dispatch:
+
+# Start manually from main after saving a draft named macos-v<version>.
+# The two jobs only attach ZIPs to that draft. Publishing is a separate action.
+concurrency:
+  group: fluentdesk-macos-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            chip: Apple-Silicon-arm64
+            arch: arm64
+          - target: x86_64-apple-darwin
+            chip: Intel-x86_64
+            arch: x86_64
+    name: macOS / ${{ matrix.chip }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CHIP: ${{ matrix.chip }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Check version and draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          test "$version" = "$(node -p "require('./package.json').version")"
+          tag="macos-v$version"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Install build dependencies
+        run: |
+          npm install --global pnpm@10
+          pnpm install --frozen-lockfile
+          rustup target add "$TARGET"
+      - name: Build FluentDesk.app
+        run: pnpm tauri build --ci --target "$TARGET" --bundles app --no-sign --no-binary-patching -- --locked
+      - name: Check app bundle and make ZIP
+        run: |
+          set -euo pipefail
+          app="src-tauri/target/$TARGET/release/bundle/macos/FluentDesk.app"
+          info="$app/Contents/Info.plist"
+          plutil -lint "$info"
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = com.fluentdesk.desktop
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$VERSION"
+          exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$info")"
+          test -x "$exe"
+          test "$(lipo -archs "$exe")" = "$ARCH"
+          file "$exe"
+          zip="FluentDesk-v$VERSION-macOS-$CHIP.zip"
+          mkdir -p "$RUNNER_TEMP/FluentDesk"
+          ditto "$app" "$RUNNER_TEMP/FluentDesk/FluentDesk.app"
+          cp LICENSE "$RUNNER_TEMP/FluentDesk/LICENSE.txt"
+          cp docs/macOS.md "$RUNNER_TEMP/FluentDesk/使用说明.md"
+          ditto -c -k --norsrc --keepParent "$RUNNER_TEMP/FluentDesk" "$zip"
+          echo "PACKAGE=$zip" >> "$GITHUB_ENV"
+      - name: Upload to the macOS draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" "$PACKAGE"
