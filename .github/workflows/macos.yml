@@ -2,36 +2,39 @@ name: Build macOS packages
 
 on:
   workflow_dispatch:
+    inputs:
+      package:
+        description: Packages to build
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - arm64
+          - x86_64
+          - arm64-on-intel
 
 # Start manually from main after saving a draft named macos-v<version>.
 # The two jobs only attach ZIPs to that draft. Publishing is a separate action.
 concurrency:
-  group: fluentdesk-macos-release-${{ github.ref_name }}
+  group: fluentdesk-macos-release-${{ github.ref_name }}-${{ inputs.package }}
   cancel-in-progress: false
 
 jobs:
   package:
     if: github.ref == 'refs/heads/main'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (matrix.arch == 'x86_64' || inputs.package == 'arm64-on-intel') && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 45
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            chip: Apple-Silicon-arm64
-            arch: arm64
-            runner: macos-26
-          - target: x86_64-apple-darwin
-            chip: Intel-x86_64
-            arch: x86_64
-            runner: macos-26-intel
-    name: macOS / ${{ matrix.chip }}
+        arch: ${{ fromJSON(inputs.package == 'both' && '["arm64","x86_64"]' || inputs.package == 'x86_64' && '["x86_64"]' || '["arm64"]') }}
+    name: macOS / ${{ matrix.arch }}
     env:
-      TARGET: ${{ matrix.target }}
-      CHIP: ${{ matrix.chip }}
+      TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      CHIP: ${{ matrix.arch == 'arm64' && 'Apple-Silicon-arm64' || 'Intel-x86_64' }}
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v6
@@ -83,4 +86,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$PACKAGE"; then
+            echo "$PACKAGE already uploaded. Preserving existing build."
+            exit 0
+          fi
           gh release upload "$TAG" "$PACKAGE"
