@@ -1,4 +1,6 @@
 mod desktop;
+#[cfg(target_os = "macos")]
+mod desktop_macos;
 mod displays;
 mod memory;
 mod storage;
@@ -100,26 +102,61 @@ fn create_desktop_entry(is_dir: bool, base_name: String) -> Result<String, Strin
 }
 
 #[tauri::command]
+fn get_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "other"
+    }
+}
+
+#[tauri::command]
 async fn start_native_file_drag(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     paths: Vec<String>,
 ) -> Result<String, String> {
-    let raw_hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(windows)]
+    {
+        let raw_hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
 
-    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
-    app.run_on_main_thread(move || {
-        let res = desktop::start_native_file_drag(raw_hwnd, &paths);
-        let _ = tx.send(res);
-    })
-    .map_err(|e| format!("调度原生拖拽失败: {}", e))?;
+        let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+        app.run_on_main_thread(move || {
+            let res = desktop::start_native_file_drag(raw_hwnd, &paths);
+            let _ = tx.send(res);
+        })
+        .map_err(|e| format!("调度原生拖拽失败: {}", e))?;
 
-    tauri::async_runtime::spawn_blocking(move || {
-        rx.recv()
-            .unwrap_or_else(|_| Err("原生拖拽会话已中断".to_string()))
-    })
-    .await
-    .map_err(|e| format!("等待拖拽结果异常: {}", e))?
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv()
+                .unwrap_or_else(|_| Err("原生拖拽会话已中断".to_string()))
+        })
+        .await
+        .map_err(|e| format!("等待拖拽结果异常: {}", e))?
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
+        let win = window.clone();
+        desktop_macos::run_on_main_sync(&app, move |mtm| {
+            desktop_macos::begin_native_file_drag(mtm, &win, &paths, done_tx)
+        })??;
+
+        tauri::async_runtime::spawn_blocking(move || {
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .unwrap_or_else(|_| "none".to_string())
+        })
+        .await
+        .map_err(|e| format!("等待拖拽结果异常: {}", e))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, window, paths);
+        Ok("none".to_string())
+    }
 }
 
 #[tauri::command]
@@ -230,9 +267,18 @@ fn load_wallpaper_media() -> Result<Option<WallpaperMediaInfo>, String> {
 
 #[tauri::command]
 async fn pick_wallpaper_media(app: tauri::AppHandle) -> Result<Option<WallpaperMediaInfo>, String> {
+    #[cfg(target_os = "macos")]
+    let picked = {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || storage::pick_wallpaper_media_macos(&handle))
+            .await
+            .map_err(|e| format!("打开文件选择框失败: {}", e))??
+    };
+    #[cfg(not(target_os = "macos"))]
     let picked = tauri::async_runtime::spawn_blocking(storage::pick_wallpaper_media)
         .await
         .map_err(|e| format!("打开文件选择框失败: {}", e))??;
+
     if picked.is_some() {
         let _ = app.emit("wallpaper-changed", &picked);
     }
@@ -263,6 +309,9 @@ pub fn run() {
             storage::serve_wallpaper_media(&request)
         })
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            desktop_macos::configure_activation_policy(app);
+
             tray::setup_tray(app)?;
 
             displays::start(app.handle())?;
@@ -276,6 +325,12 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => {
                 desktop::forget_window(window.label());
+            }
+            #[cfg(target_os = "macos")]
+            WindowEvent::Focused(false) => {
+                if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                    desktop_macos::on_window_focus_lost(&wv);
+                }
             }
             WindowEvent::CloseRequested { .. } => {
                 window.app_handle().exit(0);
@@ -315,6 +370,7 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            get_platform,
             displays::get_displays,
             displays::set_displays,
             memory::scan_memory,
@@ -353,6 +409,9 @@ pub fn run() {
         .expect("error while building FluentDesk")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(target_os = "macos")]
+                desktop_macos::restore_native_icons_on_exit();
+                #[cfg(not(target_os = "macos"))]
                 let _ = desktop::set_native_desktop_icons_visible(true);
             }
         });

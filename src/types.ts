@@ -89,6 +89,9 @@ export interface DesktopDisplay extends ViewportSize {
   primary: boolean;
   x: number;
   y: number;
+  pixelWidth?: number;
+  pixelHeight?: number;
+  logicalCoords?: boolean;
   label: string | null;
   work: ViewportSize & { x: number; y: number };
   scalePercent: number;

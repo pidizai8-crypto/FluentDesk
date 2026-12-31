@@ -16,16 +16,25 @@ pub struct WorkArea {
 #[serde(rename_all = "camelCase")]
 pub struct Display {
     pub id: String,
-    primary: bool,
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
+    pub primary: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pixel_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pixel_height: Option<u32>,
+    pub logical_coords: bool,
     pub label: Option<String>,
     pub work: WorkArea,
-    scale_percent: u32,
+    pub scale_percent: u32,
+    #[cfg(windows)]
     #[serde(skip)]
     pub hwnd: isize,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    pub display_id: u32,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize)]
@@ -124,11 +133,17 @@ fn monitor_id(name: &str) -> String {
     name.to_owned()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn monitor_id(name: &str) -> String {
     name.to_owned()
 }
 
+#[cfg(target_os = "macos")]
+fn enumerate(app: &AppHandle) -> Result<Vec<Display>, String> {
+    crate::desktop_macos::enumerate_displays(app)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn enumerate(app: &AppHandle) -> Result<Vec<Display>, String> {
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
     let mut screens = Vec::new();
@@ -205,13 +220,20 @@ fn create_window(app: &AppHandle, prefs: &mut Preferences) -> Result<WebviewWind
 }
 
 fn initialize(win: &WebviewWindow, work: WorkArea) -> Result<(), String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let window = win.clone();
-    win.run_on_main_thread(move || {
-        let _ = tx.send(desktop::init_desktop_bottom_window(&window, work));
-    })
-    .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|_| "无法初始化桌面窗口".to_owned())?
+    #[cfg(target_os = "macos")]
+    {
+        desktop::init_desktop_bottom_window(win, work)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let window = win.clone();
+        win.run_on_main_thread(move || {
+            let _ = tx.send(desktop::init_desktop_bottom_window(&window, work));
+        })
+        .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|_| "无法初始化桌面窗口".to_owned())?
+    }
 }
 
 fn refresh(app: &AppHandle, request: Option<Vec<String>>) -> Result<DisplayStatus, String> {
@@ -233,14 +255,20 @@ fn refresh(app: &AppHandle, request: Option<Vec<String>>) -> Result<DisplayStatu
                     .is_some()
                 {
                     screen.label = previous.label.clone();
-                    screen.hwnd = previous.hwnd;
+                    #[cfg(windows)]
+                    {
+                        screen.hwnd = previous.hwnd;
+                    }
                     continue;
                 }
             }
             let win = create_window(app, &mut prefs)?;
             screen.label = Some(win.label().to_owned());
             created.push(win.clone());
-            screen.hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
+            #[cfg(windows)]
+            {
+                screen.hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
+            }
             initialize(&win, screen.work)?;
         }
         if let Some(ids) = request {
@@ -291,6 +319,8 @@ pub fn notify_change() {
 }
 
 pub fn start(app: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    crate::desktop_macos::install_display_observer(app);
     let selected = storage::load_display_selection();
     app.state::<DisplayManager>()
         .preferences

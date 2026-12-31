@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { DesktopItem } from "../types";
+import { platformText } from "../utils/platform";
 
 interface QuickPillProps {
   items: DesktopItem[];
@@ -39,7 +40,7 @@ export const QuickPill: React.FC<QuickPillProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey && e.code === "Space") || (e.ctrlKey && e.key.toLowerCase() === "k")) {
+      if ((e.ctrlKey && e.code === "Space") || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k")) {
         e.preventDefault();
         inputRef.current?.focus();
       }
@@ -108,7 +109,7 @@ export const QuickPill: React.FC<QuickPillProps> = ({
             onKeyDown={handleKeyDown}
             placeholder="搜索桌面应用或文件..."
           />
-          <span className="kbd-hint">Ctrl+K</span>
+          <span className="kbd-hint">{platformText.searchShortcut}</span>
         </div>
 
         <div className="pill-sep" />

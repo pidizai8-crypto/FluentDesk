@@ -1,6 +1,9 @@
 //! User-initiated working-set trimming. Only the scan that supplied the UI
 //! choices can authorize a trim, and no raw PID is accepted from the webview.
+#[cfg(windows)]
 mod windows;
+#[cfg(target_os = "macos")]
+mod macos;
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -47,6 +50,7 @@ struct Candidate {
 #[serde(rename_all = "camelCase")]
 pub struct Scan {
     scan_id: u32,
+    mode: &'static str,
     memory: Memory,
     pressure: bool,
     audio_checked: bool,
@@ -68,6 +72,7 @@ struct Outcome {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    mode: &'static str,
     before: Memory,
     after: Option<Memory>,
     apps: Vec<Outcome>,
@@ -123,7 +128,12 @@ impl Cleaner {
         self.plans.retain(|_, plan| plan.time.elapsed() < VALID_FOR);
         self.plans.remove(&window);
         self.recent.retain(|_, when| when.elapsed() < COOLDOWN);
+        #[cfg(windows)]
         let mut scan = windows::scan(&self.recent)?;
+        #[cfg(target_os = "macos")]
+        let mut scan = macos::scan(&self.recent)?;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let mut scan: Scan = return Err("当前平台暂不支持内存清理".into());
         self.sequence = self.sequence.wrapping_add(1);
         scan.scan_id = self.sequence;
         self.plans.insert(
@@ -141,7 +151,12 @@ impl Cleaner {
     fn clean(&mut self, label: &str, scan_id: u32, indices: &[usize]) -> Result<Report, String> {
         let plan = self.plans.get(label).ok_or("请重新检测后台应用")?;
         let selected = plan.selection(scan_id, indices)?;
+        #[cfg(windows)]
         let report = windows::clean(&selected, plan.audio_checked, &mut self.recent)?;
+        #[cfg(target_os = "macos")]
+        let report = macos::clean(&selected, plan.audio_checked, &mut self.recent)?;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let report: Report = return Err("当前平台暂不支持内存清理".into());
         // An action consumes the scan, including any overlapping multi-screen results.
         self.plans.clear();
         Ok(report)

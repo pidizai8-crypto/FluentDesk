@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppSettings, DisplayStatus, LayoutSnapshot, ShredderSkin, WallpaperMediaInfo } from "../types";
+import { isMac, platformText } from "../utils/platform";
 import { DisplayPicker } from "./DisplayPicker";
 
 const MemoryCleanup = React.lazy(() => import("./MemoryCleanup"));
@@ -86,8 +87,18 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   onQuitAndRestore,
 }) => {
   const [snapName, setSnapName] = useState("");
+  const [confirmHideNative, setConfirmHideNative] = useState(false);
 
   if (!tab) return null;
+
+  const handleNativeSwitchClick = () => {
+    if (isMac && nativeIconsVisible && !confirmHideNative) {
+      setConfirmHideNative(true);
+      return;
+    }
+    setConfirmHideNative(false);
+    onToggleNativeIcons(nativeIconsVisible);
+  };
 
   const handleSaveSnap = () => {
     const label = snapName.trim() || `桌面快照 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
@@ -105,7 +116,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
             </div>
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 600 }}>FluentDesk</div>
-              <div style={{ fontSize: 10.5, color: "var(--text-tertiary)" }}>Rust · Win11 Fluent 2</div>
+              <div style={{ fontSize: 10.5, color: "var(--text-tertiary)" }}>{platformText.brandSubTitle}</div>
             </div>
           </div>
 
@@ -162,22 +173,47 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                 />
                 <div className="setting-row">
                   <div>
-                    <div className="setting-title">隐藏 Windows 原生桌面图标（推荐开启）</div>
+                    <div className="setting-title">{platformText.nativeIconsTitle}</div>
                     <div className="setting-desc">
-                      此开关影响所有屏幕，包括未选中的屏幕。退出 FluentDesk 后会恢复系统图标。
+                      {confirmHideNative
+                        ? "确认开启？即将重启访达以隐藏原生桌面图标（退出本软件时自动恢复）。"
+                        : platformText.nativeIconsDesc}
                     </div>
                   </div>
-                  <button
-                    className={`fluent-switch ${!nativeIconsVisible ? "on" : ""}`}
-                    onClick={() => onToggleNativeIcons(nativeIconsVisible)}
-                  />
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {confirmHideNative && (
+                      <>
+                        <button
+                          className="fluent-btn primary"
+                          onClick={() => {
+                            setConfirmHideNative(false);
+                            onToggleNativeIcons(true);
+                          }}
+                        >
+                          确认重启访达
+                        </button>
+                        <button
+                          className="fluent-btn"
+                          onClick={() => setConfirmHideNative(false)}
+                        >
+                          取消
+                        </button>
+                      </>
+                    )}
+                    {!confirmHideNative && (
+                      <button
+                        className={`fluent-switch ${!nativeIconsVisible ? "on" : ""}`}
+                        onClick={handleNativeSwitchClick}
+                      />
+                    )}
+                  </div>
                 </div>
 
                 <div className="setting-row">
                   <div>
                     <div className="setting-title">开机自动启动</div>
                     <div className="setting-desc">
-                      默认关闭；开启后自动写入当前用户 Windows 启动项，开机进入桌面时随系统自动运行，关闭即彻底清除启动项。
+                      {platformText.autoStartDesc}
                     </div>
                   </div>
                   <button
@@ -189,7 +225,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                 <div className="setting-row">
                   <div>
                     <div className="setting-title">显示顶部快捷搜索与整理胶囊</div>
-                    <div className="setting-desc">提供 Ctrl+K 模糊搜索、一键整理与纯净壁纸切换入口</div>
+                    <div className="setting-desc">提供 {platformText.searchShortcut} 模糊搜索、一键整理与纯净壁纸切换入口</div>
                   </div>
                   <button
                     className={`fluent-switch ${settings.showQuickPill ? "on" : ""}`}
@@ -211,7 +247,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                 <div className="setting-row">
                   <div>
                     <div className="setting-title">显示桌面碎纸机插件</div>
-                    <div className="setting-desc">拖入桌面图标或外部文件触发粉碎特效并移入回收站，一键清理碎纸屑即清空回收站</div>
+                    <div className="setting-desc">拖入桌面图标或外部文件触发粉碎特效并移入{platformText.trash}，一键清理碎纸屑即清空{platformText.trash}</div>
                   </div>
                   <button
                     className={`fluent-switch ${settings.showShredder ? "on" : ""}`}
@@ -297,7 +333,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                 <div className="setting-row">
                   <div>
                     <div className="setting-title">界面明暗主题</div>
-                    <div className="setting-desc">遵循 Windows 11 Fluent Design 2 深浅双套视觉色板</div>
+                    <div className="setting-desc">{platformText.themeDesc}</div>
                   </div>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button

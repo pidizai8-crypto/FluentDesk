@@ -12,6 +12,12 @@ export const widgetKeys = {
 } as const;
 
 export function screenViewport(screen: DesktopDisplay): ViewportSize {
+  if (screen.logicalCoords) {
+    return {
+      width: Math.round(screen.work.width),
+      height: Math.round(screen.work.height),
+    };
+  }
   return {
     width: Math.round(screen.work.width * 100 / screen.scalePercent),
     height: Math.round(screen.work.height * 100 / screen.scalePercent),

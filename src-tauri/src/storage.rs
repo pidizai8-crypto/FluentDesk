@@ -236,6 +236,7 @@ fn ext_to_mime(ext: &str) -> &'static str {
         "webp" => "image/webp",
         "bmp" => "image/bmp",
         "gif" => "image/gif",
+        "heic" | "heif" => "image/heic",
         "jpg" | "jpeg" => "image/jpeg",
         // Serve mp4/m4v/mov as video/mp4 so Chromium/WebView2 hardware-decodes inline seamlessly
         "mp4" | "m4v" | "mov" => "video/mp4",
@@ -438,9 +439,17 @@ pub fn pick_wallpaper_media() -> Result<Option<WallpaperMediaInfo>, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn pick_wallpaper_media_macos(app: &tauri::AppHandle) -> Result<Option<WallpaperMediaInfo>, String> {
+    match crate::desktop_macos::pick_wallpaper_media_path(app)? {
+        Some(path_str) => Ok(Some(set_wallpaper_media_path(&path_str)?)),
+        None => Ok(None),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn pick_wallpaper_media() -> Result<Option<WallpaperMediaInfo>, String> {
-    Err("仅支持 Windows 平台选择本地壁纸".to_string())
+    Err("当前平台暂不支持选择本地壁纸".to_string())
 }
 
 fn empty_response(status: u16, msg: &str) -> tauri::http::Response<Vec<u8>> {

@@ -1,10 +1,13 @@
 use crate::displays::WorkArea;
+#[cfg(windows)]
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+#[cfg(windows)]
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
@@ -42,16 +45,17 @@ pub struct HitRect {
 }
 
 #[derive(Debug, Clone, Default)]
-struct InteractiveState {
-    rects: Vec<HitRect>,
-    force_interactive: bool,
+pub(crate) struct InteractiveState {
+    pub(crate) rects: Vec<HitRect>,
+    pub(crate) force_interactive: bool,
 }
 
 static INTERACTIVE_STATE: OnceLock<Mutex<HashMap<String, InteractiveState>>> = OnceLock::new();
 // Only the window temporarily raised from the tray may leave the desktop layer.
+#[cfg(windows)]
 static RAISED_HWND: AtomicIsize = AtomicIsize::new(0);
 
-fn interactive_state() -> &'static Mutex<HashMap<String, InteractiveState>> {
+pub(crate) fn interactive_state() -> &'static Mutex<HashMap<String, InteractiveState>> {
     INTERACTIVE_STATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -163,7 +167,9 @@ pub fn start_click_through_controller(app: tauri::AppHandle) {
             }
         }
     });
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    crate::desktop_macos::start_click_through_controller(app);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = app;
 }
 
@@ -227,14 +233,15 @@ fn classify_item(ext: &str, is_dir: bool) -> &'static str {
         return "folders";
     }
     match ext {
-        "lnk" | "url" | "exe" | "bat" | "cmd" | "appref-ms" | "msi" | "msc" => "apps",
+        "lnk" | "url" | "exe" | "bat" | "cmd" | "appref-ms" | "msi" | "msc" | "app" | "webloc"
+        | "command" | "pkg" | "alias" => "apps",
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "csv"
         | "json" | "xml" | "rtf" | "epub" | "wps" | "et" | "dps" | "xmind" | "log" | "yaml"
-        | "yml" | "toml" | "ini" => "docs",
+        | "yml" | "toml" | "ini" | "pages" | "numbers" | "key" => "docs",
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "ico" | "bmp" | "psd" | "fig" | "ai"
-        | "tif" | "tiff" | "mp4" | "mov" | "mkv" | "avi" | "webm" | "mp3" | "wav" | "flac"
-        | "aac" | "ogg" => "media",
-        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso" | "cab" => "archives",
+        | "tif" | "tiff" | "heic" | "heif" | "mp4" | "mov" | "mkv" | "avi" | "webm" | "mp3"
+        | "wav" | "flac" | "aac" | "ogg" | "m4a" => "media",
+        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso" | "cab" | "dmg" => "archives",
         _ => "other",
     }
 }
@@ -264,7 +271,15 @@ pub fn scan_desktop_items() -> Vec<DesktopItem> {
             let file_name = file_name_os.to_string_lossy().to_string();
             let lower = file_name.to_lowercase();
 
-            if lower == "desktop.ini" || lower == "thumbs.db" || lower == ".ds_store" {
+            if lower == "desktop.ini"
+                || lower == "thumbs.db"
+                || lower == ".ds_store"
+                || lower == ".localized"
+            {
+                continue;
+            }
+            #[cfg(target_os = "macos")]
+            if file_name.starts_with('.') {
                 continue;
             }
 
@@ -272,16 +287,21 @@ pub fn scan_desktop_items() -> Vec<DesktopItem> {
                 continue;
             };
 
-            let is_dir = meta.is_dir();
+            let raw_ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let is_macos_bundle = cfg!(target_os = "macos")
+                && meta.is_dir()
+                && matches!(raw_ext.as_str(), "app" | "pkg" | "prefpane" | "bundle");
+            let is_dir = meta.is_dir() && !is_macos_bundle;
             let ext = if is_dir {
                 "folder".to_string()
             } else {
-                path.extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default()
+                raw_ext
             };
 
-            let display_name = if ext == "lnk" || ext == "url" {
+            let display_name = if matches!(ext.as_str(), "lnk" | "url" | "app" | "webloc") {
                 path.file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| file_name.clone())
@@ -345,7 +365,12 @@ fn get_cached_icon(path: &Path, id: &str, modified: u64) -> Option<String> {
     extracted
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn extract_icon_png_data_url(path: &Path) -> Option<String> {
+    crate::desktop_macos::extract_icon_png_data_url(path)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn extract_icon_png_data_url(_path: &Path) -> Option<String> {
     None
 }
@@ -547,10 +572,14 @@ pub fn open_desktop_item(path: &str) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::open_desktop_item(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
-        Err("Only supported on Windows".to_string())
+        Err("当前平台暂不支持".to_string())
     }
 }
 
@@ -563,10 +592,14 @@ pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::reveal_in_finder(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
-        Err("Only supported on Windows".to_string())
+        Err("当前平台暂不支持".to_string())
     }
 }
 
@@ -609,10 +642,14 @@ pub fn move_paths_to_recycle_bin(paths: &[String]) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::move_paths_to_trash(paths)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = paths;
-        Err("Only supported on Windows".to_string())
+        Err("当前平台暂不支持".to_string())
     }
 }
 
@@ -636,7 +673,11 @@ pub fn query_recycle_bin() -> RecycleBinInfo {
         }
         RecycleBinInfo::default()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::query_trash()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         RecycleBinInfo::default()
     }
@@ -666,7 +707,11 @@ pub fn empty_recycle_bin() -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::empty_trash()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Ok(())
     }
@@ -681,9 +726,13 @@ pub fn open_recycle_bin() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        Err("Only supported on Windows".to_string())
+        crate::desktop_macos::open_trash()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err("当前平台暂不支持".to_string())
     }
 }
 
@@ -696,7 +745,10 @@ pub fn rename_desktop_item(old_path: &str, new_name: &str) -> Result<String, Str
     let parent = src.parent().ok_or("无法获取文件父目录")?;
     let mut final_name = trimmed.to_string();
     if let Some(ext) = src.extension().and_then(|e| e.to_str()) {
-        if (ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("url"))
+        if (ext.eq_ignore_ascii_case("lnk")
+            || ext.eq_ignore_ascii_case("url")
+            || ext.eq_ignore_ascii_case("app")
+            || ext.eq_ignore_ascii_case("webloc"))
             && !final_name
                 .to_lowercase()
                 .ends_with(&format!(".{}", ext.to_lowercase()))
@@ -811,7 +863,11 @@ pub fn set_native_desktop_icons_visible(visible: bool) -> Result<bool, String> {
             Ok(IsWindowVisible(listview).as_bool())
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::set_native_desktop_icons_visible(visible)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Ok(visible)
     }
@@ -833,7 +889,11 @@ pub fn get_native_desktop_icons_visible() -> bool {
             true
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::get_native_desktop_icons_visible()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         true
     }
@@ -1087,7 +1147,11 @@ pub fn is_another_instance_running() -> bool {
         }
         false
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::is_another_instance_running()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }
@@ -1117,6 +1181,12 @@ pub fn fit_work_area(window: &tauri::WebviewWindow, area: WorkArea) {
             (area.width, area.height),
         );
     }
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::fit_work_area(window, area);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (window, area);
 }
 
 /// Must run on the window's owning thread. The subclass chain belongs to this HWND.
@@ -1150,6 +1220,12 @@ pub fn init_desktop_bottom_window(
             enforce_above_desktop_zorder(hwnd);
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::init_desktop_bottom_window(window, area)?;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (window, area);
     Ok(())
 }
 
@@ -1188,7 +1264,11 @@ pub fn set_window_z_layer(
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::set_window_z_layer(window, foreground_temporarily)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (window, foreground_temporarily);
         Ok(())
@@ -1199,6 +1279,7 @@ pub fn set_window_z_layer(
 /// so files dragged out of FluentDesk are natively accepted by WeChat, QQ, DingTalk, Feishu,
 /// Chrome/Edge, Explorer, Office/WPS, VS Code, and FluentDesk's own fences/folders/shredder.
 /// MUST be called on the STA main UI thread (e.g. via `app.run_on_main_thread`).
+#[cfg(windows)]
 pub fn start_native_file_drag(hwnd_raw: isize, paths: &[String]) -> Result<String, String> {
     if paths.is_empty() {
         return Ok("none".to_string());
@@ -1292,11 +1373,6 @@ pub fn start_native_file_drag(hwnd_raw: isize, paths: &[String]) -> Result<Strin
             Ok(label.to_string())
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (hwnd_raw, paths);
-        Ok("none".to_string())
-    }
 }
 
 /// Copies one or more file paths onto the native Windows Clipboard as CF_HDROP,
@@ -1373,10 +1449,14 @@ pub fn copy_paths_to_clipboard(paths: &[String]) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::copy_paths_to_clipboard(paths)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = paths;
-        Err("Only supported on Windows".to_string())
+        Err("当前平台暂不支持".to_string())
     }
 }
 
@@ -1413,7 +1493,9 @@ pub fn move_or_copy_paths_to_dir(
             .to_lowercase();
 
         // Prevent moving/copying a folder into itself or one of its own descendants
-        if src_norm == dest_norm || dest_norm.starts_with(&format!("{}\\", src_norm)) {
+        if src_norm == dest_norm
+            || dest_norm.starts_with(&format!("{}{}", src_norm, std::path::MAIN_SEPARATOR))
+        {
             continue;
         }
 
@@ -1488,6 +1570,78 @@ pub fn move_or_copy_paths_to_dir(
                     if move_files { "移动" } else { "复制" },
                     res
                 ));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fn unique_dest_path(dest: &Path, name: &std::ffi::OsStr) -> PathBuf {
+            let initial = dest.join(name);
+            if !initial.exists() {
+                return initial;
+            }
+            let p = Path::new(name);
+            let stem = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| name.to_string_lossy().to_string());
+            let ext = p
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            for n in 2..10000 {
+                let candidate = dest.join(format!("{} ({}){}", stem, n, ext));
+                if !candidate.exists() {
+                    return candidate;
+                }
+            }
+            dest.join(format!(
+                "{}_{}{}",
+                stem,
+                std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                ext
+            ))
+        }
+
+        fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+            let meta = fs::symlink_metadata(src)?;
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(src)?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(target, dst)?;
+                return Ok(());
+            }
+            if meta.is_dir() {
+                fs::create_dir_all(dst)?;
+                for entry in fs::read_dir(src)? {
+                    let entry = entry?;
+                    copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+                }
+            } else {
+                fs::copy(src, dst)?;
+            }
+            Ok(())
+        }
+
+        for src in &to_transfer {
+            let Some(name) = src.file_name() else {
+                continue;
+            };
+            let dst = unique_dest_path(&dest, name);
+            if move_files {
+                if fs::rename(src, &dst).is_err() {
+                    copy_recursive(src, &dst).map_err(|e| format!("移动文件失败: {e}"))?;
+                    if src.is_dir() && !src.is_symlink() {
+                        fs::remove_dir_all(src).map_err(|e| format!("清理源文件失败: {e}"))?;
+                    } else {
+                        fs::remove_file(src).map_err(|e| format!("清理源文件失败: {e}"))?;
+                    }
+                }
+            } else {
+                copy_recursive(src, &dst).map_err(|e| format!("复制文件失败: {e}"))?;
             }
         }
     }
@@ -1571,7 +1725,11 @@ pub fn get_auto_start_enabled() -> bool {
             exists
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::get_auto_start_enabled()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }
@@ -1624,7 +1782,11 @@ pub fn set_auto_start_enabled(enabled: bool) -> Result<bool, String> {
         }
         Ok(get_auto_start_enabled())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::desktop_macos::set_auto_start_enabled(enabled)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = enabled;
         Ok(false)

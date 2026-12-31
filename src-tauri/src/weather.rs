@@ -53,7 +53,10 @@ struct GeoLocation {
 }
 
 fn curl_get(url: &str, timeout_secs: u32) -> Result<String, String> {
+    #[cfg(windows)]
     let mut cmd = Command::new("curl.exe");
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("curl");
     cmd.args([
         "-sS",
         "-L",

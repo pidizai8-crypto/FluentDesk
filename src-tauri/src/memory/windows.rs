@@ -501,6 +501,7 @@ pub(super) fn scan(recent: &HashMap<Identity, Instant>) -> Result<Scan, String> 
     apps.sort_by_key(|a| std::cmp::Reverse((a.recommended, a.resident_bytes)));
     Ok(Scan {
         scan_id: 0,
+        mode: "trim",
         memory,
         pressure: memory.pressure(),
         audio_checked: observed.activity.audio_checked,
@@ -573,6 +574,7 @@ pub(super) fn clean(
         }
     }
     Ok(Report {
+        mode: "trim",
         before,
         after: memory().ok(),
         apps,

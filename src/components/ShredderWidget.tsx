@@ -36,6 +36,7 @@ import { SHREDDER_WIDGET_ID } from "../utils/repulsion";
 import { playEmptySound, playShredSound } from "../utils/shredSound";
 
 import { SHREDDER_SKIN_META } from "../utils/shredderSkins";
+import { platformText } from "../utils/platform";
 
 const SKIN_CYCLE: ShredderSkin[] = [
   "bunny_blue",
@@ -1499,7 +1500,7 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
           <button
             className="mini-btn"
             onClick={onOpenRecycleBin}
-            title="打开 Windows 系统回收站（可还原文件）"
+            title={`打开${platformText.osTrash}（可还原文件）`}
           >
             <ExternalLink size={12} />
           </button>
@@ -1544,7 +1545,7 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
               className={`shredder-clean-btn bunny-clean-btn ${confirmEmpty ? "confirm" : ""}`}
               disabled={!hasTrash || phase !== "idle"}
               onClick={handleEmptyClick}
-              title="清理全部碎纸屑并清空 Windows 回收站"
+              title={`清理全部碎纸屑并清空${platformText.osTrash}`}
             >
               <Trash2 size={12} />
               {phase === "emptying"
@@ -1565,11 +1566,11 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
             <div className="shredder-slot-label">
               {phase === "shredding" ? (
                 <span style={{ color: cyberMode ? "#f0abfc" : "#60cdff" }}>
-                  ⚡ 正在高速粉碎并移入回收站...
+                  ⚡ 正在高速粉碎并移入{platformText.trash}...
                 </span>
               ) : phase === "emptying" ? (
                 <span style={{ color: cyberMode ? "#22d3ee" : "#38bdf8" }}>
-                  🌀 气流清仓中，正在清空回收站...
+                  🌀 气流清仓中，正在清空{platformText.trash}...
                 </span>
               ) : isArmed ? (
                 <span style={{ color: "#fbbf24" }}>✦ 松开鼠标，立即吸入粉碎</span>
@@ -1625,7 +1626,7 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
           <div className="shredder-footer">
             <div className="shredder-stats">
               <span className="stats-main">
-                {recycleInfo.itemCount > 0 ? `${recycleInfo.itemCount} 项碎纸` : "回收站为空"}
+                {recycleInfo.itemCount > 0 ? `${recycleInfo.itemCount} 项碎纸` : `${platformText.trash}为空`}
               </span>
               <span className="stats-sub">
                 {recycleInfo.sizeBytes > 0 ? formatBytes(recycleInfo.sizeBytes) : "0 B"}
@@ -1636,13 +1637,13 @@ export const ShredderWidget: React.FC<ShredderWidgetProps> = ({
               className={`shredder-clean-btn ${confirmEmpty ? "confirm" : ""}`}
               disabled={!hasTrash || phase !== "idle"}
               onClick={handleEmptyClick}
-              title="清理全部碎纸屑并清空 Windows 回收站"
+              title={`清理全部碎纸屑并清空${platformText.osTrash}`}
             >
               <Trash2 size={13} />
               {phase === "emptying"
                 ? "清理中..."
                 : confirmEmpty
-                ? "确认清空回收站？"
+                ? `确认清空${platformText.trash}？`
                 : "清理碎纸屑"}
             </button>
           </div>

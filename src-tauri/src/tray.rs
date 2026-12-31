@@ -2,7 +2,9 @@ use crate::desktop::{
     get_native_desktop_icons_visible, set_native_desktop_icons_visible, set_window_z_layer,
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
 use tauri::{App, Emitter, Manager};
 
 fn open_settings(app: &tauri::AppHandle, action: &str) {
@@ -38,6 +40,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .tooltip("FluentDesk · 灵境桌面（始终贴于桌面底层）")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "sink" => {
@@ -68,6 +71,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            #[cfg(not(target_os = "macos"))]
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -77,6 +81,8 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                 let app = tray.app_handle();
                 open_settings(app, "open-settings");
             }
+            #[cfg(target_os = "macos")]
+            let _ = (tray, event);
         });
 
     if let Some(icon) = app.default_window_icon() {

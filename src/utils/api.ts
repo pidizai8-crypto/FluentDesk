@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { isMac } from "./platform";
 import type {
   DesktopItem,
   DisplayStatus,
@@ -188,6 +189,7 @@ export async function getDisplays(): Promise<DisplayStatus> {
   if (!isTauri()) {
     return { fallback: false, screens: [{
       id: "preview", label: "main", primary: true, x: 0, y: 0,
+      logicalCoords: isMac,
       width: window.screen.width, height: window.screen.height,
       work: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
       scalePercent: 100,

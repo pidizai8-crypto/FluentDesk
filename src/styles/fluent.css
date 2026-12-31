@@ -27,6 +27,11 @@
   --shadow-sm: 0 8px 22px rgba(0, 0, 0, 0.34);
 }
 
+[data-platform="macos"] {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: "SF Mono", Menlo, Monaco, "JetBrains Mono", ui-monospace, monospace;
+}
+
 [data-theme="light"] {
   --glass-base: 246, 249, 253;
   --subtle-ink: #263447;

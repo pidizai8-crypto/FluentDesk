@@ -93,10 +93,11 @@ export function usePanelDrag(
 
     const render = () => {
       raf = 0;
-      // A captured pointer remains in source-client coordinates outside its HWND.
-      // Convert through the physical virtual desktop, including negative origins.
-      const px = source.work.x + lastX * window.devicePixelRatio;
-      const py = source.work.y + lastY * window.devicePixelRatio;
+      // A captured pointer remains in source-client coordinates outside its window.
+      // Windows uses physical pixels; macOS uses unified CG logical points.
+      const srcScale = source.logicalCoords ? 1 : window.devicePixelRatio;
+      const px = source.work.x + lastX * srcScale;
+      const py = source.work.y + lastY * srcScale;
       const screen = workspace.active.find(({ work }) => px >= work.x && px < work.x + work.width &&
         py >= work.y && py < work.y + work.height);
       if (previewLabel && previewLabel !== screen?.label) clearPreview();
@@ -111,8 +112,9 @@ export function usePanelDrag(
       const size = widget ? resolveWidgetSize(widget.kind, { width: rect.width, height: rect.height, x: 0, y: 0, collapsed: false }, vp.width, vp.height, state.settings.shredderSkin) : rect;
       const width = Math.min(size.width, vp.width - 20);
       const height = rect.height <= 38 ? 36 : Math.min(size.height, vp.height - 20);
-      const x = snap((px - screen.work.x) * 100 / screen.scalePercent - grabX, state.settings.snapToGrid);
-      const y = snap((py - screen.work.y) * 100 / screen.scalePercent - grabY, state.settings.snapToGrid);
+      const dstFactor = screen.logicalCoords ? 1 : 100 / screen.scalePercent;
+      const x = snap((px - screen.work.x) * dstFactor - grabX, state.settings.snapToGrid);
+      const y = snap((py - screen.work.y) * dstFactor - grabY, state.settings.snapToGrid);
       const solved = solveMagneticMove({
         activeId: id, width, height, desiredX: x, desiredY: y,
         curX: local ? rect.left : x, curY: local ? rect.top : y,

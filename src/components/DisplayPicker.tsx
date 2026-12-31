@@ -64,7 +64,12 @@ export function DisplayPicker({ status, onApply }: DisplayPickerProps) {
                 <Monitor size={15} /> 屏幕 {index + 1}
                 <span className="display-check">{checked && <Check size={12} strokeWidth={3} />}</span>
               </span>
-              <span>{screen.width} × {screen.height}</span>
+              <span>
+                {screen.width} × {screen.height}
+                {screen.logicalCoords && screen.scalePercent !== 100
+                  ? ` · ${(screen.scalePercent / 100).toFixed(screen.scalePercent % 100 === 0 ? 0 : 1)}x`
+                  : ""}
+              </span>
               <span>{position(screen, primary)}{here && " · 当前屏幕"}</span>
             </button>
           );

@@ -7,6 +7,7 @@ import type {
   ViewportSize,
   WidgetBoxLayout,
 } from "../types";
+import { isMac } from "./platform";
 
 export const GRID_STEP = 16;
 export const WEATHER_ASPECT = 300 / 258;
@@ -286,7 +287,7 @@ export function createInitialState(viewportW = 1440, viewportH = 860): Persisted
       blur: 28,
       radius: 12,
       iconSize: "md",
-      hideNativeIcons: true,
+      hideNativeIcons: !isMac,
       showQuickPill: true,
       showSystemWidget: true,
       showShredder: true,

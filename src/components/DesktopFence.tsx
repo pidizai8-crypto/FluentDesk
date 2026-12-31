@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { DesktopItem, FenceConfig } from "../types";
 import { formatBytes, getWidgetBounds, snap } from "../utils/categorize";
+import { platformText } from "../utils/platform";
 
 interface DesktopFenceProps {
   fence: FenceConfig;
@@ -229,7 +230,7 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
                       ? "folder-drop-target"
                       : ""
                   }`}
-                  title={`${item.path}\n（按住可拖至微信/QQ/其他程序、文件夹、其他分区或碎纸机；Ctrl+C 复制文件）`}
+                  title={`${item.path}\n（按住可拖至微信/QQ/其他程序、文件夹、其他分区或碎纸机；${platformText.copyShortcut} 复制文件）`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectItem(item.id);
@@ -275,7 +276,7 @@ export const DesktopFence: React.FC<DesktopFenceProps> = ({
                       ? "folder-drop-target"
                       : ""
                   }`}
-                  title={`${item.path}\n（按住可拖至微信/QQ/其他程序、文件夹、其他分区或碎纸机；Ctrl+C 复制文件）`}
+                  title={`${item.path}\n（按住可拖至微信/QQ/其他程序、文件夹、其他分区或碎纸机；${platformText.copyShortcut} 复制文件）`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectItem(item.id);

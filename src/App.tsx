@@ -91,6 +91,7 @@ import {
 } from "./utils/workspace";
 import { useWallpaperGlass } from "./utils/wallpaperGlass";
 import { usePanelDrag, usePanelPreview } from "./utils/panelDrag";
+import { isMac, platformText } from "./utils/platform";
 
 // A toolbar-only display does not need the canvas engines or their images.
 const ShredderWidget = React.lazy(() => import("./components/ShredderWidget")
@@ -302,7 +303,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
   const lastHit = useRef("");
   const syncHitRegions = useCallback(() => {
     syncGlass.current?.();
-    const dpr = window.devicePixelRatio || 1;
+    const coordScale = screen.logicalCoords ? 1 : (window.devicePixelRatio || 1);
     const nodes = document.querySelectorAll<HTMLElement>('[data-hit-region="true"]');
     const rects: HitRect[] = [];
     nodes.forEach((el) => {
@@ -310,10 +311,10 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
       const r = el.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         rects.push({
-          left: Math.floor(r.left * dpr),
-          top: Math.floor(r.top * dpr),
-          right: Math.ceil(r.right * dpr),
-          bottom: Math.ceil(r.bottom * dpr),
+          left: Math.floor(r.left * coordScale),
+          top: Math.floor(r.top * coordScale),
+          right: Math.ceil(r.right * coordScale),
+          bottom: Math.ceil(r.bottom * coordScale),
         });
       }
     });
@@ -321,7 +322,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
     if (lastHit.current === key) return;
     lastHit.current = key;
     updateInteractiveRegions(rects, forceInteractive).catch(() => { lastHit.current = ""; });
-  }, [fencesHidden, forceInteractive, syncGlass]);
+  }, [fencesHidden, forceInteractive, screen.logicalCoords, syncGlass]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(syncHitRegions);
@@ -398,7 +399,10 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
       setAutoStartEnabled(autoStart);
       setWallpaperMedia(savedWallpaper);
       setNativeVisible(nativeVis);
-      if (isHome && merged.settings.hideNativeIcons && nativeVis) {
+      const shouldAutoHideNative = isMac
+        ? saved?.settings?.hideNativeIcons === true
+        : merged.settings.hideNativeIcons;
+      if (isHome && shouldAutoHideNative && nativeVis) {
         await setNativeIconsVisible(false).catch(() => {});
       }
       if (mounted) setHydrated(true);
@@ -737,7 +741,11 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
         const actualVisible = await setNativeIconsVisible(nextVisible);
         setNativeVisible(actualVisible);
         updateSettings({ hideNativeIcons: !actualVisible });
-        showToast(actualVisible ? "已恢复 Windows 原生桌面图标" : "已隐藏原生图标，由 FluentDesk 接管展示");
+        showToast(
+          actualVisible
+            ? `已恢复 ${platformText.osName} 原生桌面图标`
+            : "已隐藏原生图标，由 FluentDesk 接管展示"
+        );
       } catch (err) {
         showToast(String(err));
       }
@@ -804,7 +812,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
         const nextInfo = await shredPathsToTrash([item.path]);
         setRecycleInfo(nextInfo);
         await refreshItems();
-        showToast(`已粉碎「${item.name}」并移入系统回收站`);
+        showToast(`已粉碎「${item.name}」并移入${platformText.systemTrash}`);
       } catch (err) {
         showToast(`粉碎失败: ${String(err)}`);
       }
@@ -816,7 +824,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
     async (item: DesktopItem) => {
       try {
         await copyPathsToClipboard([item.path]);
-        showToast(`已复制「${item.name}」，可直接 Ctrl+V 粘贴到微信 / QQ / 文件夹`);
+        showToast(`已复制「${item.name}」，可直接 ${platformText.pasteShortcut} 粘贴到微信 / QQ / 文件夹`);
       } catch (err) {
         showToast(`复制失败: ${String(err)}`);
       }
@@ -1032,7 +1040,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
             return {
               targetType: "shredder" as const,
               targetFenceId: null,
-              targetLabel: "松开立即粉碎并移入回收站",
+              targetLabel: `松开立即粉碎并移入${platformText.trash}`,
             };
           }
         }
@@ -1112,7 +1120,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
         const nextInfo = await shredPathsToTrash(paths);
         setRecycleInfo(nextInfo);
         await refreshItems();
-        showToast(`已粉碎 ${paths.length} 个项目并移入系统回收站`);
+        showToast(`已粉碎 ${paths.length} 个项目并移入${platformText.systemTrash}`);
         return true;
       } catch (err) {
         showToast(`粉碎失败: ${String(err)}`);
@@ -1129,12 +1137,12 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
       setRecycleInfo(nextInfo);
       showToast(
         freedSize > 0
-          ? `碎纸屑已清空，释放回收站 ${formatBytes(freedSize)}`
-          : "碎纸屑与系统回收站已清空"
+          ? `碎纸屑已清空，释放${platformText.trash} ${formatBytes(freedSize)}`
+          : `碎纸屑与${platformText.systemTrash}已清空`
       );
       return true;
     } catch (err) {
-      showToast(`清空回收站失败: ${String(err)}`);
+      showToast(`清空${platformText.trash}失败: ${String(err)}`);
       return false;
     }
   }, [recycleInfo.sizeBytes, showToast]);
@@ -1218,11 +1226,11 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
           { label: "打开", shortcut: "Enter", onClick: () => handleOpenItem(item) },
           {
             label: "📋 复制文件（可粘贴到微信/QQ）",
-            shortcut: "Ctrl+C",
+            shortcut: platformText.copyShortcut,
             onClick: () => handleCopyItem(item),
           },
           {
-            label: "在资源管理器中显示",
+            label: `在${platformText.fileManager}中显示`,
             onClick: () => revealItem(item.path).catch((err) => showToast(String(err))),
           },
           {
@@ -1250,7 +1258,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
           ...moveEntries,
           { separator: true, label: "" },
           {
-            label: "✂️ 送入碎纸机粉碎（移入回收站）",
+            label: `✂️ 送入碎纸机粉碎（移入${platformText.trash}）`,
             danger: true,
             onClick: () => triggerShredDesktopItem(item),
           },
@@ -1370,6 +1378,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
           <video
             key={wallpaperMedia.url}
             src={wallpaperMedia.url}
+            crossOrigin="anonymous"
             className="custom-wallpaper-media"
             autoPlay
             loop
@@ -1380,6 +1389,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
         ) : (
           <img
             src={wallpaperMedia?.url || defaultWallpaperImg}
+            crossOrigin="anonymous"
             alt=""
             className="custom-wallpaper-media"
             draggable={false}
@@ -1398,7 +1408,7 @@ function Desktop({ displays, setStatus }: { displays: DisplayStatus; setStatus: 
           onRefresh={() => {
             if (isTauri()) refreshDesktop();
             else refreshItems();
-            showToast("已刷新桌面文件与回收站状态");
+            showToast(`已刷新桌面文件与${platformText.trash}状态`);
           }}
         />
       )}
