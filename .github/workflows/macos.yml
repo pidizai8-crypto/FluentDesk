@@ -74,7 +74,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/FluentDesk"
           ditto "$app" "$RUNNER_TEMP/FluentDesk/FluentDesk.app"
           cp LICENSE "$RUNNER_TEMP/FluentDesk/LICENSE.txt"
-          cp docs/macOS.md "$RUNNER_TEMP/FluentDesk/使用说明.md"
+          cp docs/macOS.md "$RUNNER_TEMP/FluentDesk/README-macOS.md"
           ditto -c -k --norsrc --keepParent "$RUNNER_TEMP/FluentDesk" "$zip"
           echo "PACKAGE=$zip" >> "$GITHUB_ENV"
       - name: Upload to the macOS draft
