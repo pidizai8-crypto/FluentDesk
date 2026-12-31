@@ -6,7 +6,7 @@ FluentDesk 是一款 Windows 和 macOS 桌面整理工具。把文件按类型�
 
 | 系统 | 版本 | 适用设备 | 下载 |
 | --- | --- | --- | --- |
-| Windows 10 / 11 | v1.1.0 | x64 | [Windows 便携版 ZIP](https://github.com/pidizai8-crypto/FluentDesk/releases/download/v1.1.0/FluentDesk-v1.1.0-Windows-x64-Portable.zip) |
+| Windows 10 / 11 | v1.1.1 | x64 | [Windows 便携版 ZIP](https://github.com/pidizai8-crypto/FluentDesk/releases/download/v1.1.1/FluentDesk-v1.1.1-Windows-x64-Portable.zip) |
 | macOS | v1.1.0 | Apple 芯片（M 系列，arm64） | [Apple 芯片版 ZIP](https://github.com/pidizai8-crypto/FluentDesk/releases/download/macos-v1.1.0/FluentDesk-v1.1.0-macOS-Apple-Silicon-arm64.zip) |
 | macOS | v1.1.0 | Intel 处理器（x86_64） | [Intel 版 ZIP](https://github.com/pidizai8-crypto/FluentDesk/releases/download/macos-v1.1.0/FluentDesk-v1.1.0-macOS-Intel-x86_64.zip) |
 
@@ -14,7 +14,13 @@ FluentDesk 是一款 Windows 和 macOS 桌面整理工具。把文件按类型�
 
 **macOS**　从苹果菜单打开「关于本机」查看芯片类型。解压后将 `FluentDesk.app` 拖入「应用程序」，启动后从菜单栏打开控制中心。下载包未经 Apple Developer ID 签名或公证，macOS 可能拦截首次打开。[macOS 使用说明](docs/macOS.md)
 
-[Windows 更新说明](https://github.com/pidizai8-crypto/FluentDesk/releases/tag/v1.1.0) · [macOS 更新说明](https://github.com/pidizai8-crypto/FluentDesk/releases/tag/macos-v1.1.0) · [全部版本](https://github.com/pidizai8-crypto/FluentDesk/releases)
+[Windows 更新说明](https://github.com/pidizai8-crypto/FluentDesk/releases/tag/v1.1.1) · [macOS 更新说明](https://github.com/pidizai8-crypto/FluentDesk/releases/tag/macos-v1.1.0) · [全部版本](https://github.com/pidizai8-crypto/FluentDesk/releases)
+
+## v1.1.1 更新
+
+拖动时面板跟随指针，松手后才对齐网格。碰边有缓冲，松手后短暂回弹。开启防重叠时，停稳后保留 12 像素间距。按 Esc 可取消拖动。
+
+多屏共用文件和图标缓存。Windows 空闲窗口会请求 WebView2 降低内存占用，macOS 减少静止时的窗口检查并及时释放图标处理产生的临时对象。
 
 ## 功能与平台差异
 
@@ -41,7 +47,7 @@ FluentDesk 是一款 Windows 和 macOS 桌面整理工具。把文件按类型�
 | 后台应用筛选和内存操作 | [memory/windows.rs](src-tauri/src/memory/windows.rs) | [memory/macos.rs](src-tauri/src/memory/macos.rs) |
 | 应用标识与打包 | [tauri.windows.conf.json](src-tauri/tauri.windows.conf.json) | [tauri.macos.conf.json](src-tauri/tauri.macos.conf.json) |
 
-共用入口包括 [应用命令](src-tauri/src/lib.rs)、[屏幕管理](src-tauri/src/displays.rs)、[布局存储](src-tauri/src/storage.rs) 和 [跨屏拖动](src/utils/panelDrag.ts)。Windows v1.1.0 对应原标签 `v1.1.0`，macOS v1.1.0 对应 `macos-v1.1.0`。同一 macOS 版本的两个芯片包使用同一份源码。
+共用入口包括 [应用命令](src-tauri/src/lib.rs)、[屏幕管理](src-tauri/src/displays.rs)、[布局存储](src-tauri/src/storage.rs) 和 [跨屏拖动](src/utils/panelDrag.ts)。Windows v1.1.1 对应标签 `v1.1.1`，macOS v1.1.0 对应 `macos-v1.1.0`。同一 macOS 版本的两个芯片包使用同一份源码。
 
 ## 本地构建
 
